@@ -28,6 +28,9 @@ export class Person {
   speed = 1.3;
   onArrive: (() => void) | null = null;
   dest = 0; // destination stop index (for waiting passengers)
+  userData: Record<string, unknown> = {};
+  private delay = 0;
+  private afterDelay: (() => void) | null = null;
 
   constructor(rng: Rng) {
     const woman = rng.chance(0.45);
@@ -80,12 +83,31 @@ export class Person {
     }
   }
 
+  /** Run `cb` after `sec` seconds of game time (pauses with the game). */
+  after(sec: number, cb: () => void) {
+    this.delay = sec;
+    this.afterDelay = cb;
+  }
+
+  /** Turn to look at a point. */
+  face(p: THREE.Vector3) {
+    this.group.rotation.y = Math.atan2(p.x - this.group.position.x, p.z - this.group.position.z);
+  }
+
   walkTo(p: THREE.Vector3, onArrive: () => void) {
     this.target = p.clone();
     this.onArrive = onArrive;
   }
 
   update(dt: number) {
+    if (this.afterDelay) {
+      this.delay -= dt;
+      if (this.delay <= 0) {
+        const cb = this.afterDelay;
+        this.afterDelay = null;
+        cb();
+      }
+    }
     if (!this.target) {
       // idle sway
       this.phase += dt;

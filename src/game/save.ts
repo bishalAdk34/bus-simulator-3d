@@ -1,22 +1,28 @@
 import type { Quality } from './config';
 import type { BusId } from '../bus/busTypes';
 import type { MapId } from './maps';
+import { DEFAULT_ROUTE } from './routes';
 
 /** Persistent settings + progress, stored in localStorage (always wrapped in try/catch). */
 export interface Settings {
   quality: Quality;
   steering: 'buttons' | 'wheel';
+  transmission: 'auto' | 'manual';
   timeOfDay: 'day' | 'evening';
   volume: number;
   showFps: boolean;
   bus: BusId;
-  map: MapId;
+  map: MapId; // legacy (landscape picker); the route decides the landscape now
+  route: string; // real route id (routes.ts) or a practice landscape id
+  musicVolume: number;
+  voice: boolean; // conductor speaks (text-to-speech / recorded clips)
 }
 
 export interface Progress {
   bestScore: number;
   totalMoney: number;
   routesCompleted: number;
+  bestByRoute: Record<string, number>;
 }
 
 const SETTINGS_KEY = 'pahadi-bus.settings.v1';
@@ -57,11 +63,15 @@ export function loadSettings(): Settings {
   const def: Settings = {
     quality: mobile ? 'low' : 'high',
     steering: 'buttons',
+    transmission: 'auto',
     timeOfDay: 'day',
     volume: 0.8,
     showFps: import.meta.env.DEV,
     bus: 'pahadi',
     map: 'hills',
+    route: DEFAULT_ROUTE,
+    musicVolume: 0.7,
+    voice: true,
   };
   const s = read<Settings>(SETTINGS_KEY);
   return { ...def, ...(s ?? {}) };
@@ -72,7 +82,7 @@ export function saveSettings(s: Settings) {
 }
 
 export function loadProgress(): Progress {
-  const def: Progress = { bestScore: 0, totalMoney: 0, routesCompleted: 0 };
+  const def: Progress = { bestScore: 0, totalMoney: 0, routesCompleted: 0, bestByRoute: {} };
   return { ...def, ...(read<Progress>(PROGRESS_KEY) ?? {}) };
 }
 

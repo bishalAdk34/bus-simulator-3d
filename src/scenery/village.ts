@@ -10,6 +10,7 @@ import { stupaEyesTexture, textTexture } from './textures';
 import { addFlagString } from './props';
 import { activeMap } from '../game/maps';
 import type { VillageStyle } from '../game/legs';
+import { civicGeometry, villageCivics, villageLooks, type VillageLook } from './villageLook';
 
 /**
  * Traditional hill villages: 2–3 storey red-brown brick/mud houses with a
@@ -44,16 +45,17 @@ function windowAt(g: GeoBuilder, x: number, y: number, z: number, face: 'front' 
   }
 }
 
-export function houseGeometry(rng: Rng, opts: { shop?: boolean; thatch?: boolean; floors3?: number } = {}): { geo: THREE.BufferGeometry; w: number; d: number } {
+export function houseGeometry(rng: Rng, opts: { shop?: boolean; thatch?: boolean; floors3?: number; look?: VillageLook } = {}): { geo: THREE.BufferGeometry; w: number; d: number } {
+  const look = opts.look;
   const g = new GeoBuilder();
   const floors = opts.thatch ? (rng.chance(0.5) ? 1 : 2) : rng.chance(opts.floors3 ?? 0.35) ? 3 : 2;
   const fh = 2.45;
   const w = rng.range(5.2, 7.2);
   const d = rng.range(4.3, 5.4);
   const H = floors * fh;
-  const wall = opts.thatch ? rng.pick(['#b5562f', '#c2703c', '#a84c2c']) : rng.pick(activeMap().wallPalette ?? WALLS);
-  const band = rng.pick(BANDS);
-  g.box(w + 0.25, 0.28, d + 0.25, 0, 0.14, 0, '#7d756a');
+  const wall = look?.walls ? rng.pick(look.name.startsWith('Painted') && activeMap().wallPalette ? activeMap().wallPalette! : look.walls) : opts.thatch ? rng.pick(['#b5562f', '#c2703c', '#a84c2c']) : rng.pick(activeMap().wallPalette ?? WALLS);
+  const band = rng.pick(look?.bands ?? BANDS);
+  g.box(w + 0.25, 3.2, d + 0.25, 0, -1.46, 0, '#7d756a'); // stone plinth, reaches down into sloping ground
   g.box(w, H, d, 0, H / 2, 0, wall);
   g.box(w + 0.05, 0.95, d + 0.05, 0, 0.75, 0, band);
   for (let f = 1; f < floors; f++) g.box(w + 0.1, 0.15, d + 0.1, 0, f * fh, 0, WOOD);
@@ -84,7 +86,7 @@ export function houseGeometry(rng: Rng, opts: { shop?: boolean; thatch?: boolean
     g.box(w + 0.4, 0.06, 1.6, 0, 2.55, d / 2 + 0.75, rng.pick(TIN), -0.25);
   }
   // balcony
-  if (floors >= 2 && rng.chance(0.5)) {
+  if (floors >= 2 && rng.chance(look?.balcony ?? 0.5)) {
     const bw = w * 0.72;
     const by = fh + 0.08;
     g.box(bw, 0.12, 0.95, 0, by, d / 2 + 0.47, '#4a2e1c');
@@ -102,13 +104,13 @@ export function houseGeometry(rng: Rng, opts: { shop?: boolean; thatch?: boolean
     const m2 = mat(0, H - 0.05, 0, 0, Math.PI / 4, 0).multiply(new THREE.Matrix4().makeScale((w + 1.9) / Math.SQRT2, 0.22, (d + 1.9) / Math.SQRT2));
     g.add(new THREE.CylinderGeometry(0.98, 1, 1, 4), '#8f6e2c', m2); // thatch eave edge
     g.cyl(0.08, 0.08, 0.5, 5, 0, H + rh - 0.1, 0, '#6b4a2a');
-  } else if (rng.chance(0.6)) {
+  } else if (look ? look.roof === 'tin' : rng.chance(0.6)) {
     // gable roof, tin
     const a = 0.42;
     const half = d / 2 + over;
     const L = half / Math.cos(a);
     const rise = Math.tan(a) * half;
-    const col = rng.pick(TIN);
+    const col = rng.pick(look?.roofCols?.length ? look.roofCols : TIN);
     g.box(w + 1.0, 0.1, L, 0, H + rise / 2, half / 2, col, a);
     g.box(w + 1.0, 0.1, L, 0, H + rise / 2, -half / 2, col, -a);
     g.box(w + 1.04, 0.12, 0.28, 0, H + rise + 0.02, 0, '#5d666c');
@@ -119,7 +121,7 @@ export function houseGeometry(rng: Rng, opts: { shop?: boolean; thatch?: boolean
     // hipped slate roof (4-sided pyramid)
     const rh = 1.5;
     const m = mat(0, H + rh / 2, 0, 0, Math.PI / 4, 0).multiply(new THREE.Matrix4().makeScale((w + 1.1) / Math.SQRT2, rh, (d + 1.1) / Math.SQRT2));
-    g.add(new THREE.ConeGeometry(1, 1, 4), rng.chance(0.5) ? '#5d5d63' : '#6f6a64', m);
+    g.add(new THREE.ConeGeometry(1, 1, 4), look?.roofCols?.length ? rng.pick(look.roofCols) : rng.chance(0.5) ? '#5d5d63' : '#6f6a64', m);
   }
   // little extras: firewood stack / flower pots
   if (rng.chance(0.5)) g.box(1.2, 0.6, 0.5, w / 2 - 0.8, 0.58, d / 2 + 0.4, '#7b5a36');
@@ -127,15 +129,86 @@ export function houseGeometry(rng: Rng, opts: { shop?: boolean; thatch?: boolean
   return { geo: g.build(), w, d };
 }
 
+const PLASTER = ['#dcd6c8', '#ece6d4', '#c8c2b4', '#b9c6cb', '#ead8a4', '#d9b9a2', '#a9c2a6', '#f2f0ea', '#c9b7d6'];
+const FRAMES = ['#1f4c8c', '#2e7d4f', '#3a3a3a', '#8c1f1f', '#2a6f8f'];
+
+/**
+ * Modern highway-bazaar building (Muglin, Malekhu, Kalanki…): 3–4 storey RCC
+ * frame, plaster in pastel colours, floor-slab bands, wide glass windows with
+ * coloured frames, rolling shutters on the ground floor, flat roof with a
+ * parapet, a black water tank and the usual rebar sticking up for the next floor.
+ */
+export function concreteHouseGeometry(rng: Rng, shop: boolean): { geo: THREE.BufferGeometry; w: number; d: number } {
+  const g = new GeoBuilder();
+  const floors = rng.chance(0.45) ? 4 : 3;
+  const fh = 2.95;
+  const w = rng.range(6.0, 9.0);
+  const d = rng.range(6.5, 8.5);
+  const H = floors * fh;
+  const wall = rng.pick(PLASTER);
+  const frame = rng.pick(FRAMES);
+  const fz = d / 2;
+  g.box(w + 0.3, 0.3, d + 0.3, 0, 0.15, 0, '#8a857c'); // plinth
+  g.box(w, H, d, 0, H / 2, 0, wall);
+  if (rng.chance(0.4)) g.box(0.06, H - 0.3, d - 0.4, (rng.chance(0.5) ? -1 : 1) * (w / 2 + 0.02), H / 2, 0, '#a5553a'); // bare brick side wall
+  for (let f = 1; f <= floors; f++) g.box(w + 0.35, 0.22, d + 0.35, 0, f * fh, 0, '#d8d4cc'); // slab bands
+  const bays = Math.max(2, Math.round(w / 2.6));
+  const bw = w / bays;
+  for (let f = 0; f < floors; f++) {
+    const y = f * fh;
+    for (let k = 0; k < bays; k++) {
+      const x = -w / 2 + bw * (k + 0.5);
+      if (f === 0) {
+        if (shop || rng.chance(0.6)) {
+          // rolling shutter bay, half of them open with goods inside
+          const open = rng.chance(0.55);
+          g.box(bw - 0.35, 2.35, 0.1, x, 1.35, fz + 0.04, open ? '#2a2522' : '#7b8085');
+          if (!open) for (let l = 0; l < 6; l++) g.box(bw - 0.4, 0.03, 0.12, x, 0.4 + l * 0.35, fz + 0.06, '#5f6468');
+          else for (let q = 0; q < 4; q++) g.box(0.4, 0.35, 0.3, x - bw / 2 + 0.5 + q * ((bw - 1) / 3), 0.75 + (q % 2) * 0.5, fz - 0.15, rng.pick(['#e74c3c', '#f1c40f', '#3498db', '#2ecc71', '#e67e22']));
+        } else {
+          g.box(1.0, 2.2, 0.1, x, 1.4, fz + 0.04, '#5a3a24'); // door
+        }
+      } else {
+        g.box(bw - 0.7, 1.45, 0.1, x, y + 1.55, fz + 0.04, '#2b3640'); // glass
+        g.box(bw - 0.6, 0.1, 0.14, x, y + 2.3, fz + 0.06, frame);
+        g.box(bw - 0.6, 0.1, 0.14, x, y + 0.82, fz + 0.06, frame);
+        g.box(0.08, 1.45, 0.14, x, y + 1.55, fz + 0.06, frame);
+      }
+    }
+    // cantilever balcony with a steel railing on some floors
+    if (f > 0 && rng.chance(0.45)) {
+      g.box(w * 0.8, 0.14, 1.1, 0, y + 0.07, fz + 0.55, '#d0ccc4');
+      g.box(w * 0.8, 0.06, 0.06, 0, y + 1.05, fz + 1.08, '#333');
+      for (let x = -w * 0.4; x <= w * 0.4 + 0.01; x += 0.45) g.box(0.04, 0.95, 0.04, x, y + 0.55, fz + 1.08, '#333');
+    }
+  }
+  // shop awning (tin) over the ground floor
+  if (shop) g.box(w + 0.3, 0.06, 1.5, 0, 2.75, fz + 0.72, rng.pick(TIN), -0.18);
+  // roof: parapet, water tank, rebar, sometimes a tin-roofed room on top
+  g.box(w, 0.7, 0.12, 0, H + 0.35, fz - 0.06, wall);
+  g.box(w, 0.7, 0.12, 0, H + 0.35, -fz + 0.06, wall);
+  g.box(0.12, 0.7, d, -w / 2 + 0.06, H + 0.35, 0, wall);
+  g.box(0.12, 0.7, d, w / 2 - 0.06, H + 0.35, 0, wall);
+  g.cyl(0.55, 0.55, 1.2, 10, w / 2 - 1.0, H + 0.6 + 0.8, -fz + 1.2, '#1c1c1c'); // water tank
+  g.box(1.2, 0.8, 1.2, w / 2 - 1.0, H + 0.4, -fz + 1.2, '#8a857c');
+  if (rng.chance(0.55)) {
+    for (const x of [-w / 2 + 0.3, 0, w / 2 - 0.3]) for (const z of [-fz + 0.3, fz - 0.3]) g.box(0.05, 1.1, 0.05, x, H + 0.55, z, '#5a4a3a'); // rebar
+  } else if (rng.chance(0.6)) {
+    g.box(w * 0.55, 2.3, d * 0.5, -w * 0.18, H + 1.15, -d * 0.2, wall);
+    g.box(w * 0.6, 0.08, d * 0.56, -w * 0.18, H + 2.35, -d * 0.2, rng.pick(TIN), 0.08);
+  }
+  return { geo: g.build(), w, d };
+}
+
 /** Thakali / Mustang house: whitewashed stone, flat roof stacked with firewood. */
-export function mustangHouseGeometry(rng: Rng, shop: boolean): { geo: THREE.BufferGeometry; w: number; d: number } {
+export function mustangHouseGeometry(rng: Rng, shop: boolean, look?: VillageLook): { geo: THREE.BufferGeometry; w: number; d: number } {
   const g = new GeoBuilder();
   const floors = rng.chance(0.6) ? 2 : 1;
   const fh = 2.6;
   const w = rng.range(6, 8.5);
   const d = rng.range(5, 6.4);
   const H = floors * fh;
-  const wall = rng.pick(['#f2eee5', '#efe9dd', '#f4f1ea', '#d8c3a0', '#b9ab98']);
+  const wall = rng.pick(look?.walls ?? ['#f2eee5', '#efe9dd', '#f4f1ea', '#d8c3a0', '#b9ab98']);
   g.box(w + 0.3, 0.3, d + 0.3, 0, 0.15, 0, '#8f877b'); // stone plinth
   g.box(w, H, d, 0, H / 2, 0, wall);
   g.box(w + 0.04, 0.7, d + 0.04, 0, 0.55, 0, '#9e968a'); // stone base band
@@ -425,15 +498,15 @@ function buildVillageExtras(path: RoadPath, chunk: Chunk, stop: StopInfo, vs: Vi
 }
 
 /** Tharu house of the Terai: long, single storey, mud walls painted with motifs, low thick thatch, veranda. */
-export function tharuHouseGeometry(rng: Rng, shop: boolean): { geo: THREE.BufferGeometry; w: number; d: number } {
+export function tharuHouseGeometry(rng: Rng, shop: boolean, look?: VillageLook): { geo: THREE.BufferGeometry; w: number; d: number } {
   const g = new GeoBuilder();
   const w = rng.range(7.5, 10.5);
   const d = rng.range(5, 6.2);
   const H = 2.4;
-  const mud = rng.pick(['#c99d6b', '#bf8f5c', '#d2a877']);
+  const mud = rng.pick(look?.walls ?? ['#c99d6b', '#bf8f5c', '#d2a877']);
   g.box(w + 0.4, 0.3, d + 0.4, 0, 0.15, 0, '#a8875f'); // raised mud plinth
   g.box(w, H, d - 1.4, 0, H / 2 + 0.3, -0.7, mud);
-  g.box(w + 0.02, 0.7, d - 1.38, 0, 0.65, -0.7, rng.pick(['#f1ece0', '#b5562f'])); // painted lower band
+  g.box(w + 0.02, 0.7, d - 1.38, 0, 0.65, -0.7, rng.pick(look?.bands ?? ['#f1ece0', '#b5562f'])); // painted lower band
   // painted motifs (white diamonds / red stripes)
   for (let x = -w / 2 + 0.6; x < w / 2 - 0.4; x += 0.9) g.box(0.32, 0.32, 0.04, x, 1.6, (d - 1.4) / 2 - 0.68, rng.chance(0.5) ? '#f4f0e6' : '#b5562f', 0, 0, Math.PI / 4);
   // door + small windows
@@ -444,7 +517,13 @@ export function tharuHouseGeometry(rng: Rng, shop: boolean): { geo: THREE.Buffer
   // low, deep thatched roof
   const rh = 2.0;
   const m = mat(0, H + 0.3 + rh / 2 - 0.25, 0, 0, Math.PI / 4, 0).multiply(new THREE.Matrix4().makeScale((w + 1.6) / Math.SQRT2, rh, (d + 1.4) / Math.SQRT2));
-  g.add(new THREE.ConeGeometry(1, 1, 4), rng.pick(['#b8923f', '#a8843a', '#c29c4a']), m);
+  if (look?.roof === 'tin') {
+    // newer houses: low gable of corrugated tin
+    const col = rng.pick(look.roofCols ?? ['#8f9ca6']);
+    const half = (d + 1.0) / 2;
+    g.box(w + 0.8, 0.08, half / Math.cos(0.3), 0, H + 0.3 + Math.tan(0.3) * half * 0.5, half / 2 - 0.4, col, 0.3);
+    g.box(w + 0.8, 0.08, half / Math.cos(0.3), 0, H + 0.3 + Math.tan(0.3) * half * 0.5, -half / 2 - 0.4, col, -0.3);
+  } else g.add(new THREE.ConeGeometry(1, 1, 4), rng.pick(look?.roofCols?.length ? look.roofCols : ['#b8923f', '#a8843a', '#c29c4a']), m);
   // grain store (kuthi) and bamboo fence
   g.cyl(0.45, 0.55, 1.4, 8, w / 2 + 1.2, 1.0, -0.5, '#b08a5a');
   g.cone(0.6, 0.5, 8, w / 2 + 1.2, 1.95, -0.5, '#a8843a');
@@ -455,14 +534,14 @@ export function tharuHouseGeometry(rng: Rng, shop: boolean): { geo: THREE.Buffer
 }
 
 /** Newar townhouse: tall narrow brick, carved wooden windows, terracotta tile roof on struts. */
-export function newarHouseGeometry(rng: Rng, shop: boolean): { geo: THREE.BufferGeometry; w: number; d: number } {
+export function newarHouseGeometry(rng: Rng, shop: boolean, look?: VillageLook): { geo: THREE.BufferGeometry; w: number; d: number } {
   const g = new GeoBuilder();
   const floors = rng.chance(0.5) ? 4 : 3;
   const fh = 2.3;
   const w = rng.range(4.6, 6.2);
   const d = rng.range(5.5, 7);
   const H = floors * fh;
-  const brick = rng.pick(['#9c3d26', '#a3442a', '#8f3822', '#a84a2e']);
+  const brick = rng.pick(look?.walls ?? ['#9c3d26', '#a3442a', '#8f3822', '#a84a2e']);
   const wood = '#2b1a10';
   const carve = '#5e3a20';
   g.box(w, H, d, 0, H / 2, 0, brick);
@@ -657,10 +736,10 @@ function chautaraGeometry(): THREE.BufferGeometry {
   return g.build();
 }
 
-function shelterGeometry(): THREE.BufferGeometry {
+function shelterGeometry(roof = '#3f6fa8'): THREE.BufferGeometry {
   const g = new GeoBuilder();
   for (const x of [-1.8, 1.8]) for (const z of [-0.9, 0.9]) g.box(0.12, 2.4, 0.12, x, 1.2, z, '#2f4f6f');
-  g.box(4.2, 0.08, 2.4, 0, 2.45, 0, '#3f6fa8', 0.12);
+  g.box(4.2, 0.08, 2.4, 0, 2.45, 0, roof, 0.12);
   g.box(3.4, 0.08, 0.45, 0, 0.5, -0.6, '#6b4426');
   for (const x of [-1.4, 1.4]) g.box(0.08, 0.5, 0.4, x, 0.25, -0.6, WOOD);
   g.box(3.6, 0.6, 0.06, 0, 0.9, -0.95, '#2f4f6f');
@@ -761,26 +840,35 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
 
   const vs = path.villageStyles[k] ?? { kind: 'hamlet', density: 0.6, shops: 0.1, thatch: 0, floors3: 0.2, flagStrings: 1, extras: [] };
   const mustang = activeMap().houses === 'mustang';
+  const look = villageLooks(path)[k];
+  const L = look.layout;
   // houses (deterministic per village; each chunk only adds the ones inside it)
-  for (const side of [1, -1] as const) {
-    let s = stop.s - span;
+  // rows: hill side, a second row behind it (cluster), valley side
+  const rows: { side: 1 | -1; back: number }[] = [{ side: 1, back: 0 }];
+  if (L === 'cluster') rows.push({ side: 1, back: 8.5 });
+  rows.push({ side: -1, back: 0 });
+  for (const { side, back } of rows) {
+    let s = stop.s - span + (back ? 3 : 0);
     while (s < stop.s + span) {
-      const shop = rng.chance(vs.shops);
-      const thatch = !mustang && !shop && rng.chance(vs.thatch);
+      const shop = !back && rng.chance(vs.shops * (L === 'scattered' ? 0.3 : 1));
+      const thatch = !mustang && !shop && (look.roof ? look.roof === 'thatch' : rng.chance(vs.thatch));
       const style = activeMap().houses;
       const { geo, w, d } = mustang
-        ? mustangHouseGeometry(rng, shop)
-        : style === 'tharu'
-          ? tharuHouseGeometry(rng, shop)
-          : style === 'newar'
-            ? newarHouseGeometry(rng, shop)
-            : houseGeometry(rng, { shop, thatch, floors3: vs.floors3 });
-      const gap = rng.range(2.0, 4.5) / vs.density + (vs.density < 0.6 ? rng.range(2, 9) : 0);
+        ? mustangHouseGeometry(rng, shop, look)
+        : style === 'tharu' && !(look.modern && rng.chance(look.modern))
+          ? tharuHouseGeometry(rng, shop, look)
+          : style === 'newar' && !(look.modern && rng.chance(look.modern))
+            ? newarHouseGeometry(rng, shop, look)
+            : (vs.modern ?? look.modern ?? 0) && rng.chance(vs.modern ?? look.modern ?? 0)
+              ? concreteHouseGeometry(rng, shop)
+              : houseGeometry(rng, { shop, thatch, floors3: look.floors3 ?? vs.floors3, look: activeMap().houses === 'hill' ? look : undefined });
+      const gap = rng.range(2.0, 4.5) / vs.density + (vs.density < 0.6 ? rng.range(2, 9) : 0) + (L === 'scattered' ? rng.range(6, 14) : 0) + (back ? rng.range(1, 4) : 0);
       const sc = s + w / 2;
       const nearStop = Math.abs(sc - stop.s) < 14;
       const sideSkip = vs.kind === 'pass' ? 0.35 : vs.density > 1.2 ? 0.08 : town ? 0.2 : 0.4;
-      const skip = (side < 0 && (nearStop || rng.chance(sideSkip))) || (side > 0 && Math.abs(sc - (stop.s + 16)) < 5) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
-      const e = (side > 0 ? 3.2 : 3.6) + d / 2 + rng.range(0, side > 0 ? 3 : 1.5) * (vs.density > 1.2 ? 0.3 : 1);
+      const layoutSkip = (L === 'oneSide' && side < 0 && rng.chance(0.85)) || (L === 'cluster' && side < 0 && rng.chance(0.5));
+      const skip = layoutSkip || (side < 0 && (nearStop || rng.chance(sideSkip))) || (side > 0 && (Math.abs(sc - (stop.s + 16)) < 5 || (!!stop.break && sc > stop.s + 19 && sc < stop.s + 44))) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
+      const e = (side > 0 ? 3.2 : 3.6) + d / 2 + rng.range(0, side > 0 ? 3 : 1.5) * (vs.density > 1.2 ? 0.3 : 1) + back + (L === 'scattered' ? rng.range(2, 9) : 0);
       if (!skip && inChunk(sc)) {
         const m = shadowMesh(geo);
         placeFacingRoad(path, m, sc, side, e, rng.range(-0.06, 0.06));
@@ -799,18 +887,41 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
     placeFacingRoad(path, m, ts, 1, 4.6);
     chunk.near.add(m);
     const lodge = activeMap().houses === 'mustang';
-    const tex = lodge
-      ? textTexture([{ text: 'होटल', size: 44, color: '#fff' }, { text: 'LODGE & BAKERY', size: 22, color: '#ffe14d' }], '#7a2e22', 256, 128, '#ffe14d')
-      : textTexture([{ text: 'चिया पसल', size: 44, color: '#fff' }, { text: 'TEA SHOP', size: 24, color: '#ffe14d' }], '#1d6f42', 256, 128, '#ffe14d');
+    const tex = stop.hotel
+      ? textTexture([{ text: stop.hotel[0], size: 30, color: '#fff' }, { text: stop.hotel[1], size: 18, color: '#ffe14d' }], '#a3201b', 256, 128, '#ffe14d')
+      : lodge
+        ? textTexture([{ text: 'होटल', size: 44, color: '#fff' }, { text: 'LODGE & BAKERY', size: 22, color: '#ffe14d' }], '#7a2e22', 256, 128, '#ffe14d')
+        : textTexture([{ text: 'चिया पसल', size: 44, color: '#fff' }, { text: 'TEA SHOP', size: 24, color: '#ffe14d' }], '#1d6f42', 256, 128, '#ffe14d');
     const board = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.3), new THREE.MeshLambertMaterial({ map: tex }));
     board.position.set(0, 3.4, 3.4);
     board.rotation.x = -0.1;
     m.add(board);
   }
+  // hotel stops: a row of roadside eateries where the whole bus has tea / khana
+  if (stop.break) {
+    const menus: [string, string, string][] = [
+      ['दाल भात तरकारी', 'KHANA · DAL BHAT', '#1f4fa0'],
+      ['चिया · समोसा · जेरी', 'TEA & SNACKS', '#1d6f42'],
+      ['माछा · मासु · भात', 'FISH · MEAT · RICE', '#8e44ad'],
+    ];
+    for (let q = 0; q < 2; q++) {
+      const hs = stop.s + 27 + q * 10;
+      if (!inChunk(hs)) continue;
+      const m = shadowMesh(teaShopGeometry());
+      placeFacingRoad(path, m, hs, 1, 4.6, rng.range(-0.05, 0.05));
+      chunk.near.add(m);
+      const [ne, en, bg] = menus[(k + q) % menus.length];
+      const tex = textTexture([{ text: ne, size: 28, color: '#fff' }, { text: en, size: 18, color: '#ffe14d' }], bg, 256, 128, '#ffffff');
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.3), new THREE.MeshLambertMaterial({ map: tex }));
+      board.position.set(0, 3.4, 3.4);
+      board.rotation.x = -0.1;
+      m.add(board);
+    }
+  }
 
   // bus stop shelter + signs (valley side at the stop)
   if (inChunk(stop.s)) {
-    const sh = shadowMesh(shelterGeometry());
+    const sh = shadowMesh(shelterGeometry(look.shelter));
     placeFacingRoad(path, sh, stop.s - 3, -1, 2.9);
     chunk.near.add(sh);
     const t1 = textTexture(
@@ -894,8 +1005,19 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
     const bs = stop.s + 48;
     if (inChunk(bs)) chunk.near.add(suspensionBridge(path, bs));
   }
-  // haystacks on the valley terraces
-  for (let q = 0; q < (town ? 4 : 3); q++) {
+  // the one civic building only this village has
+  const civ = civicGeometry(villageCivics(path)[k], new Rng(Math.floor(stop.s) * 17 + 3));
+  if (civ) {
+    const cs = stop.s + (town ? 60 : 44) * (civ.side > 0 ? -1 : 1) + (civ.side > 0 ? -6 : 0);
+    if (inChunk(cs)) {
+      const m = shadowMesh(civ.geo);
+      placeFacingRoad(path, m, cs, civ.side, civ.e);
+      chunk.near.add(m);
+      if (civ.sign) chunk.near.add(signBoard(path, cs + 7, civ.side, 1.4, textTexture([{ text: civ.sign[0], size: 32, color: '#fff' }, { text: civ.sign[1], size: 18, color: '#ffe14d' }], civ.sign[2], 256, 112, '#ffffff'), 1.7, 0.75, 1.6));
+    } else civ.geo.dispose();
+  }
+  // haystacks on the valley terraces (farming villages)
+  for (let q = 0; q < (look.hay ? (town ? 4 : 6) : 0); q++) {
     const hs = stop.s + rng.range(-span, span);
     const e = rng.range(8, 11);
     if (!inChunk(hs)) continue;

@@ -39,6 +39,13 @@ export const CONFIG = {
     steerRate: 1.6, // rad/s how fast the wheel turns (heavy steering)
     steerReturn: 2.4, // rad/s self-centering
     maxLateralAccel: 4.2, // m/s² before understeer kicks in
+    // gearbox (5 forward gears + R + N)
+    gearTop: [0.24, 0.44, 0.64, 0.84, 1.1], // top speed of each gear as a fraction of maxSpeed (redline)
+    gearTorque: [1.25, 1.05, 0.88, 0.74, 0.6], // pull of each gear (× engineAccel)
+    engineBrake: 0.7, // m/s² of engine braking off-throttle in 1st at full revs (less in higher gears)
+    shiftTime: 0.3, // s with no drive while the clutch is in
+    autoUpRpm: 0.9, // auto box shifts up above this (0..1 of redline)
+    autoDownRpm: 0.3, // and down below this
     bodyRollFactor: 0.022, // rad per m/s² lateral
     bodyPitchFactor: 0.012,
     hillScrapeDamage: 4, // per second while scraping hill
@@ -70,8 +77,9 @@ export const CONFIG = {
   gameplay: {
     stopZoneLength: 16, // m
     stopMaxSpeed: 1.2, // m/s to count as stopped
-    farePerKm: 40, // rupees per km travelled
-    baseFare: 25,
+    farePerKm: 40, // (legacy, unused) rupees per game km
+    farePerRealKm: 3.3, // rupees per REAL km (Pokhara→Kathmandu ≈ रु 700, like a real ticket)
+    baseFare: 30,
     maxTipFraction: 0.35, // tip at 100% comfort
     hornBonus: 10,
     hornWindow: [15, 70] as [number, number], // m before a blind corner
@@ -83,6 +91,23 @@ export const CONFIG = {
     brakeComfortThreshold: 2.6, // m/s² decel before comfort drops
     lateralComfortThreshold: 2.4, // m/s²
     doorsOpenMovingPenalty: 8, // comfort / s when driving with doors open
+  },
+
+  // tea / khana stops (src/game/routes.ts marks which stops have a hotel)
+  breaks: {
+    outSec: 3, // everyone walking off to the hotel
+    restSec: 18, // real seconds the break lasts (the clock jumps 15–30 min)
+    returnSec: 7, // boarding again after "hidnus hidnus!"
+    skipSpeed: 8, // F / ⏩ speeds the rest up this much
+    visibleWalkers: 8, // passengers you actually see walking to the hotel
+  },
+
+  // passengers get hungry as the clock runs; a meal stop resets it
+  hunger: {
+    perHour: 22, // hunger points per clock hour (0..100)
+    complainAt: 60, // passengers start asking for food
+    comfortDrainAt: 75, // and comfort starts to drop
+    skippedMealPenalty: 18, // comfort lost when you drive past a hotel stop
   },
 
   graphics: {

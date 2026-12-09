@@ -2,6 +2,7 @@ import { CONFIG } from './config';
 import type { TimePreset } from '../scenery/sky';
 import type { HeroPeak } from '../scenery/mountains';
 import { village, type LegPlan, type VillageStyle } from './legs';
+import { DEFAULT_ROUTE, ROUTES, type RouteDef } from './routes';
 
 /**
  * Landscapes ("maps"). Everything that differs between them lives here:
@@ -25,9 +26,9 @@ export interface MapDef {
   fords: boolean; // streams run across the road instead of under it
   crossings: number; // wide river crossings on long bridges
   wallPalette?: string[]; // house wall colours for 'hill' houses
-  stops: [string, string][]; // 7 entries: start, 5 villages, destination
-  legs: LegPlan[]; // 6 entries: character of the road after each stop
-  villages: VillageStyle[]; // 7 entries, one per stop
+  stops: [string, string][]; // start, villages…, destination
+  legs: LegPlan[]; // one per gap between stops: character of the road after each stop
+  villages: VillageStyle[]; // one per stop
   destShort: [string, string]; // for milestones
   surface: 'asphalt' | 'gravel';
   palette: {
@@ -561,19 +562,83 @@ export const MAPS: Record<MapId, MapDef> = {
 
 export const MAP_ORDER: MapId[] = ['hills', 'mustang', 'terai', 'ilam', 'nagarkot'];
 
-let active: MapDef = MAPS.hills;
 const BASE_ROAD = { ...CONFIG.road };
+let active: MapDef = MAPS.hills;
+let route: RouteDef = practiceRoute('hills');
+
+/** The short 5 km landscapes, wrapped as routes ("Practice"). Real km = 12 × game km. */
+function practiceRoute(id: MapId): RouteDef {
+  const m = MAPS[id];
+  const pos = [0.012, 0.16, 0.33, 0.5, 0.66, 0.82, 0.982];
+  const L = BASE_ROAD.length;
+  return {
+    id,
+    name: m.name,
+    nameNe: m.nameNe,
+    blurb: m.blurb,
+    baseMap: id,
+    seed: m.seed,
+    lengthM: L,
+    departHour: 9,
+    driveHours: 1.5,
+    real: false,
+    destShort: m.destShort,
+    stops: m.stops.map(([name, nameNe], k) => ({ name, nameNe, km: Math.round(pos[k] * L * 0.012), village: m.villages[k] })),
+    legs: m.legs,
+  };
+}
+
+/** Look up a real route or a practice landscape by id. */
+export function routeById(id: string): RouteDef {
+  if (ROUTES[id]) return ROUTES[id];
+  if ((MAP_ORDER as string[]).includes(id)) return practiceRoute(id as MapId);
+  return ROUTES[DEFAULT_ROUTE];
+}
 
 /** Select the landscape. Must run before RoadPath / World are created. */
 export function setActiveMap(id: MapId): MapDef {
-  active = MAPS[id] ?? MAPS.hills;
-  Object.assign(CONFIG.road, BASE_ROAD, active.road);
+  return setActiveRoute(id);
+}
+
+/**
+ * Select a route (real or practice). Builds the active MapDef from the route's
+ * base landscape with the route's stops, legs, villages and length.
+ */
+let roadNo = 0;
+
+/**
+ * Select a route. `road` picks which road gets generated between the same
+ * towns: a different number = different bends, climbs, villages and set pieces.
+ * Omit it for the route's original road.
+ */
+export function setActiveRoute(id: string, road?: number): MapDef {
+  route = routeById(id);
+  roadNo = road ?? 0;
+  const base = MAPS[route.baseMap] ?? MAPS.hills;
+  active = {
+    ...base,
+    seed: road ? (Math.imul(route.seed, 7919) + Math.imul(road, 104729)) >>> 1 : route.seed,
+    stops: route.stops.map((s) => [s.name, s.nameNe] as [string, string]),
+    legs: route.legs,
+    villages: route.stops.map((s) => s.village),
+    destShort: route.destShort,
+  };
+  Object.assign(CONFIG.road, BASE_ROAD, active.road, { length: route.lengthM });
   CONFIG.seed = active.seed;
   return active;
 }
 
+/** Number of the generated road (0 = the route's original). */
+export function activeRoadNo(): number {
+  return roadNo;
+}
+
 export function activeMap(): MapDef {
   return active;
+}
+
+export function activeRoute(): RouteDef {
+  return route;
 }
 
 /** Weighted pick from a [choice, weight] list with r in [0,1). */

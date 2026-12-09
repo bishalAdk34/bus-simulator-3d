@@ -1,7 +1,14 @@
 import type { Progress, Settings } from '../game/save';
 import { rupees } from './hud';
 import { BUS_ORDER, BUS_TYPES, type BusId } from '../bus/busTypes';
-import { MAP_ORDER, MAPS, type MapId } from '../game/maps';
+import { MAP_ORDER, MAPS, routeById } from '../game/maps';
+import { BREAK_INFO, ROUTE_ORDER } from '../game/routes';
+
+/** Card pictures: in-game screenshots, one per route / landscape (re-shoot with scripts/capture-cards.mjs). */
+const CARD_IMG: Record<string, string> = {};
+for (const [path, url] of Object.entries(import.meta.glob('../assets/cards/*.jpg', { eager: true, query: '?url', import: 'default' }) as Record<string, string>)) {
+  CARD_IMG[path.split('/').pop()!.replace(/\.jpg$/, '')] = url;
+}
 
 export interface RunSummary {
   fares: number;
@@ -14,6 +21,9 @@ export interface RunSummary {
   earnings: number;
   score: number;
   newBest: boolean;
+  arrival?: string; // clock time at the destination
+  route?: string;
+  leftBehind?: number;
 }
 
 type Handler = () => void;
@@ -29,7 +39,7 @@ export class Menus {
   onContinueFromStop: Handler = () => {};
   onSettingsChange: (s: Settings) => void = () => {};
   onBusSelect: (id: BusId) => void = () => {};
-  onMapSelect: (id: MapId) => void = () => {};
+  onRouteSelect: (id: string) => void = () => {};
 
   constructor(private settings: Settings, private mobile: boolean) {
     this.make('loading', 'dim', `
@@ -47,7 +57,7 @@ export class Menus {
           <button class="btn primary" data-act="start">▶  Start Route</button>
           <div class="row2">
             <button class="btn" data-act="garage">🚌  Bus: <b id="t-busname"></b></button>
-            <button class="btn" data-act="maps">🗺  Map: <b id="t-mapname"></b></button>
+            <button class="btn" data-act="maps">🗺  Route: <b id="t-mapname"></b></button>
           </div>
           <div class="row2">
             <button class="btn" data-act="settings">⚙  Settings</button>
@@ -80,23 +90,53 @@ export class Menus {
           <button class="btn" data-act="back">Back</button>
         </div>
       </div>`);
+    const routeCard = (id: string) => {
+      const r = routeById(id);
+      const st = r.stops;
+      const short = (n: string) => n.replace(/\s*\(.*?\)/, '');
+      const totalKm = st[st.length - 1].km - st[0].km;
+      const mids = st.slice(1, -1);
+      const breakStops = mids.filter((x) => x.break);
+      const pills = breakStops.map((x) => `<span class="pill">${BREAK_INFO[x.break!].icon} ${short(x.name)}</span>`).join('');
+      // a few towns on the way (the break stops already have their own pills)
+      const others = mids.filter((x) => !x.break);
+      const pick = others.length <= 4 ? others : [0, 1, 2, 3].map((q) => others[Math.round((q * (others.length - 1)) / 3)]);
+      const via = pick.map((x) => short(x.name)).join(' · ');
+      const hh = Math.floor(r.departHour);
+      const depart = `${((hh + 11) % 12) + 1}:00 ${hh < 12 ? 'AM' : 'PM'}`;
+      const surface = MAPS[r.baseMap]?.surface === 'gravel' ? 'Dirt road' : 'Asphalt';
+      const chips = r.real
+        ? `<span>${totalKm} km</span><span>${mids.length} stops</span><span>🕖 ${depart}</span>`
+        : `<span>Practice · 5 km · ${surface}</span>`;
+      // mini route diagram over the thumbnail: stops by real distance, breaks as icons
+      const x = (km: number) => 8 + ((km - st[0].km) / Math.max(1, totalKm)) * 184;
+      const diagram = r.real
+        ? `<svg class="rc-line" viewBox="0 0 200 40" preserveAspectRatio="none">
+            <line x1="8" y1="17" x2="192" y2="17" stroke="#fff" stroke-width="2.5" stroke-linecap="round" opacity=".9"/>
+            ${st.map((p, k) => `<circle cx="${x(p.km).toFixed(1)}" cy="17" r="${k === 0 || k === st.length - 1 ? 4.2 : 2.6}" fill="${k === 0 || k === st.length - 1 ? '#ffc93c' : '#fff'}" stroke="#2a2438" stroke-width="1.2"/>`).join('')}
+          </svg>
+          ${breakStops.map((p) => `<span class="rc-icon" style="left:${((x(p.km) / 200) * 100).toFixed(1)}%">${BREAK_INFO[p.break!].icon}</span>`).join('')}
+          <span class="rc-end l">${short(st[0].name)}</span><span class="rc-end r">${short(st[st.length - 1].name)}</span>`
+        : '';
+      return `<button class="bus-card map-card route-card map-${r.baseMap}" data-map="${id}" title="${r.blurb}">
+        <div class="map-thumb"${CARD_IMG[id] ? ` style="background:url(${CARD_IMG[id]}) center 62% / cover no-repeat"` : ''}>${diagram}</div>
+        <div class="rc-head"><div class="bc-name">${r.name}</div><div class="bc-ne ne">${r.nameNe}</div></div>
+        <div class="rc-chips">${chips}</div>
+        <div class="bc-blurb">${r.blurb}</div>
+        <div class="rc-foot">
+          ${r.real ? (via ? `<div class="rc-via"><b>via</b> ${via}</div>` : '') : `<div class="rc-via">${short(st[0].name)} → ${short(st[st.length - 1].name)}</div>`}
+          ${pills ? `<div class="rc-pills">${pills}</div>` : ''}
+        </div>
+      </button>`;
+    };
     this.make('maps', 'title-bg', `
       <div class="card garage">
-        <h2>Choose a landscape <span class="ne" style="opacity:.7;font-size:18px">ठाउँ छान्नुहोस्</span></h2>
-        <div class="bus-cards maps">
-          ${MAP_ORDER.map((id) => {
-            const m = MAPS[id];
-            const route = `${m.stops[0][0]} → ${m.stops[m.stops.length - 1][0]}`;
-            return `<button class="bus-card map-card map-${id}" data-map="${id}">
-              <div class="map-thumb"></div>
-              <div class="bc-name">${m.name}</div><div class="bc-ne ne">${m.nameNe}</div>
-              <div class="bc-blurb">${m.blurb}</div>
-              <div class="bc-stats"><div><span>Route</span><b>${route}</b></div>
-              <div><span>Road</span><b>${m.surface === 'gravel' ? 'Dirt and gravel' : 'Asphalt'}</b></div></div>
-            </button>`;
-          }).join('')}
-        </div>
-        <p id="map-note" style="color:var(--ink-dim);font-size:13px;margin:10px 0 0">Switching landscape rebuilds the world (takes a few seconds).</p>
+        <h2>Choose a route <span class="ne" style="opacity:.7;font-size:18px">रुट छान्नुहोस्</span></h2>
+        <h3 class="route-group">🚌 Real routes <span class="ne">लामो यात्रा</span></h3>
+        <div class="bus-cards maps">${ROUTE_ORDER.map(routeCard).join('')}</div>
+        <h3 class="route-group">🗺 Practice landscapes <span class="ne">छोटो बाटो</span></h3>
+        <div class="bus-cards maps">${MAP_ORDER.map(routeCard).join('')}</div>
+        <p id="map-note" style="color:var(--ink-dim);font-size:13px;margin:10px 0 0">Switching route rebuilds the world (takes a few seconds). Real routes are about 25 km of road and take 25–35 minutes.</p>
         <div class="menu-btns" style="margin-top:12px"><button class="btn" data-act="back">Back</button></div>
       </div>`);
     this.make('settings', 'dim', `
@@ -106,9 +146,14 @@ export class Menus {
           <button data-v="low">Low</button><button data-v="medium">Medium</button><button data-v="high">High</button></div></div>
         <div class="setting"><label>Steering (touch)</label><div class="seg" data-key="steering">
           <button data-v="buttons">Buttons</button><button data-v="wheel">Wheel</button></div></div>
+        <div class="setting"><label>Gears</label><div class="seg" data-key="transmission">
+          <button data-v="auto">Automatic</button><button data-v="manual">Manual</button></div></div>
         <div class="setting"><label>Time of day</label><div class="seg" data-key="timeOfDay">
           <button data-v="day">Day</button><button data-v="evening">Evening</button></div></div>
         <div class="setting"><label>Volume</label><input type="range" min="0" max="1" step="0.05" id="s-vol"/></div>
+        <div class="setting"><label>Bus music 📻</label><input type="range" min="0" max="1" step="0.05" id="s-music"/></div>
+        <div class="setting"><label>Conductor voice</label><div class="seg" data-key="voice">
+          <button data-v="true">On</button><button data-v="false">Subtitles only</button></div></div>
         <div class="setting"><label>FPS counter</label><div class="seg" data-key="showFps">
           <button data-v="false">Off</button><button data-v="true">On</button></div></div>
         <div class="menu-btns" style="margin-top:14px"><button class="btn primary" data-act="back">Done</button></div>
@@ -117,12 +162,16 @@ export class Menus {
       <div class="card">
         <h2>How to drive</h2>
         <div class="help">
-          <p>Drive the bus from <b>Bhanjyang Bazaar</b> to <b>Pokhari Bazaar</b>. Stop at every village on the way.</p>
+          <p>Drive a real bus route, like <b>Pokhara → Kathmandu</b>, and stop at every town on the way. Pick the route with 🗺 <b>Route</b> on the title screen.</p>
           <p>🚏 <b>Bus stops:</b> pull up inside the yellow box on your lane, come to a full stop, then <b>open the doors</b> (E / 🚪). Passengers get on and off and pay fares. Close the doors before you drive away.</p>
+          <p>☕ <b>Tea and khana breaks:</b> at HOTEL stops (Dumre, Muglin, Malekhu…) everyone gets off to eat. Keep the doors open and wait. When the conductor shouts <i>"hidnus hidnus!"</i> they come back, and the horn hurries them up. Drive off early and you leave people behind. Skip a meal stop and hungry passengers get grumpy (🍛 hunger bar).</p>
+          <p>🧢 <b>Conductor:</b> he calls out every place as it comes (<i>"Muglin, Muglin! jharne?"</i>) and bangs on the bus to say go (<i>"jaam jaam!"</i>). Turn his voice off in Settings to keep only the subtitles.</p>
+          <p>📻 <b>Radio:</b> ${this.mobile ? 'tap 📻' : 'press G or click 📻'} to cycle Off → Bus FM (madal and bansuri) → your own songs. Put MP3s in <code>src/assets/music/</code> and restart the dev server. Passengers like music.</p>
           <p>📯 <b>Horn</b> before blind corners (yellow HORN signs): you earn a small bonus, the way real drivers do on hill roads.</p>
           <p>😊 <b>Comfort:</b> hard braking, fast corners and bumps upset passengers. Happy passengers tip more.</p>
+          <p>⚙ <b>Gears:</b> automatic by default. Switch to manual in Settings, ${this.mobile ? 'by tapping the gear display, then shift with ▲ ▼' : 'with M or by pressing X / Z (up / down), 1–5, R reverse, N neutral'}. Low gears pull hard up steep ukalo and hold the bus back on descents (engine braking). Higher gears go faster but lug at low speed. Watch the rev bar: red means the redline.</p>
           <p>⚠️ Keep left (Nepal drives on the left). Oncoming trucks, jeeps and bikes use the right lane. Brake <b>before</b> the hairpins. The bus is heavy, slow uphill and fast downhill.</p>
-          <p>${this.mobile ? '📱 Left side: steer. Right side: gas and brake. Use both thumbs together.' : '⌨️ W/S or ↑/↓ drive and brake (hold S to reverse), A/D or ←/→ steer, Space handbrake, H horn, E doors, C camera, P pause.'}</p>
+          <p>${this.mobile ? '📱 Left side: steer. Right side: gas and brake. Use both thumbs together.' : '⌨️ W/S or ↑/↓ drive and brake (hold S to reverse; hold Shift for gentle gas), A/D or ←/→ steer, Space handbrake, H horn, E doors, C camera, P pause.'}</p>
         </div>
         <div class="menu-btns"><button class="btn primary" data-act="back">Got it</button></div>
       </div>`);
@@ -189,12 +238,12 @@ export class Menus {
     on('maps', 'back', () => this.show('title'));
     this.screens['maps'].querySelectorAll<HTMLElement>('.map-card').forEach((b) =>
       b.addEventListener('click', () => {
-        const id = b.dataset.map as MapId;
-        if (id === this.settings.map) return this.show('title');
-        (this.screens['maps'].querySelector('#map-note') as HTMLElement).textContent = 'Building the new landscape…';
-        this.settings.map = id;
+        const id = b.dataset.map!;
+        if (id === this.settings.route) return this.show('title');
+        (this.screens['maps'].querySelector('#map-note') as HTMLElement).textContent = 'Building the new route…';
+        this.settings.route = id;
         this.syncBusUi();
-        setTimeout(() => this.onMapSelect(id), 50);
+        setTimeout(() => this.onRouteSelect(id), 50);
       }),
     );
     on('garage', 'start', () => this.onStart());
@@ -237,18 +286,24 @@ export class Menus {
       this.settings.volume = parseFloat(vol.value);
       this.onSettingsChange(this.settings);
     });
+    const mus = scr.querySelector('#s-music') as HTMLInputElement;
+    mus.addEventListener('input', () => {
+      this.settings.musicVolume = parseFloat(mus.value);
+      this.onSettingsChange(this.settings);
+    });
   }
 
   private syncBusUi() {
     const id = this.settings.bus;
     this.screens['garage'].querySelectorAll<HTMLElement>('.bus-card').forEach((b) => b.classList.toggle('on', b.dataset.bus === id));
     (this.screens['title'].querySelector('#t-busname') as HTMLElement).textContent = BUS_TYPES[id]?.name ?? '';
-    (this.screens['title'].querySelector('#t-mapname') as HTMLElement).textContent = MAPS[this.settings.map]?.name ?? '';
-    this.screens['maps'].querySelectorAll<HTMLElement>('.map-card').forEach((b) => b.classList.toggle('on', b.dataset.map === this.settings.map));
+    (this.screens['title'].querySelector('#t-mapname') as HTMLElement).textContent = routeById(this.settings.route).name;
+    this.screens['maps'].querySelectorAll<HTMLElement>('.map-card').forEach((b) => b.classList.toggle('on', b.dataset.map === this.settings.route));
   }
 
   private openSettings(from: 'title' | 'pause') {
     this.settingsBack = () => this.show(from);
+    this.syncSettingsUi();
     this.show('settings');
   }
 
@@ -260,6 +315,7 @@ export class Menus {
       seg.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.classList.toggle('on', b.dataset.v === cur));
     });
     (scr.querySelector('#s-vol') as HTMLInputElement).value = String(this.settings.volume);
+    (scr.querySelector('#s-music') as HTMLInputElement).value = String(this.settings.musicVolume);
   }
 
   show(id: string | null) {
@@ -302,7 +358,9 @@ export class Menus {
       <div class="neg"><span>Damage &amp; penalties</span><span>− ${rupees(r.penalties)}</span></div>
       <div class="tot"><span>Earnings</span><span>${rupees(r.earnings)}</span></div>
       <div><span>Average comfort</span><span>${Math.round(r.avgComfort)}%</span></div>
-      <div><span>Time</span><span>${mm}:${ss}</span></div>`;
+      ${r.leftBehind ? `<div class="neg"><span>Passengers left behind at breaks</span><span>${r.leftBehind}</span></div>` : ''}
+      ${r.arrival ? `<div><span>Arrived${r.route ? ` (${r.route})` : ''}</span><span>${r.arrival}</span></div>` : ''}
+      <div><span>Driving time</span><span>${mm}:${ss}</span></div>`;
     this.show('complete');
   }
 }

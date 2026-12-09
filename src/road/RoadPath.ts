@@ -1,6 +1,7 @@
 import { CONFIG } from '../game/config';
-import { activeMap } from '../game/maps';
-import { resolveLeg, type LegStyle, type VillageStyle } from '../game/legs';
+import { activeMap, activeRoute } from '../game/maps';
+import type { BreakKind } from '../game/routes';
+import { FEATURE_PREFS, resolveLeg, type LegFeature, type LegStyle, type VillageStyle } from '../game/legs';
 import { Rng } from '../utils/rng';
 import { clamp, fbm2, smoothstep } from '../utils/noise';
 
@@ -25,7 +26,32 @@ export interface StopInfo {
   nameNe: string;
   s: number;
   kind: 'start' | 'stop' | 'end';
+  km: number; // real km from the route start
+  break?: BreakKind; // tea / khana / snack stop
+  hotel?: [string, string];
 }
+
+/** A stretch's set piece (see legs.ts LegFeature). */
+export interface SetPiece {
+  kind: Exclude<LegFeature, 'none'>;
+  leg: number;
+  s0: number; // span along the road
+  s1: number;
+  at: number[]; // key points: hairpin apexes (ladder), speed breakers (school), booth (checkpost), bridge centre
+}
+
+/** Length (m) of each set piece (the ghumti ladder: up to 700 m). */
+const PIECE_LEN: Record<Exclude<LegFeature, 'none'>, number> = {
+  roadworks: 95,
+  landslide: 75,
+  checkpost: 40,
+  overhang: 110,
+  treeTunnel: 170,
+  ladder: 0,
+  school: 110,
+  bridge: 60,
+  haat: 120,
+};
 
 export interface BlindCorner {
   s0: number; // curve start
@@ -82,8 +108,12 @@ export class RoadPath {
   plainFar!: Float32Array;
   teaMask!: Float32Array; // tea-garden rows on the slopes
   crossings: number[] = []; // river crossings on long bridges
+  crossingHill: boolean[] = []; // true = hill-river bridge at a real place (Muglin), false = long Terai bridge
   crossMask!: Float32Array; // riverbed dip under the bridges
   stops: StopInfo[] = [];
+  setPieces: SetPiece[] = [];
+  /** 1 = loose gravel / mud on the road surface (road works, landslides) */
+  roughMask!: Float32Array;
   blindCorners: BlindCorner[] = [];
   waterfalls: number[] = [];
   narrowZones: [number, number][] = [];
@@ -109,6 +139,7 @@ export class RoadPath {
     this.fcompHill = F(); this.fcompValley = F(); this.riverY = F(); this.riverE = F();
 
     this.defineStops();
+    this.planSetPieces(new Rng(seed * 7 + 13));
     this.genCurvature(rng);
     this.integrate();
     this.genElevation(rng);
@@ -322,16 +353,87 @@ export class RoadPath {
   // ---------- generation ----------
   private defineStops() {
     const L = this.length;
-    const names = activeMap().stops;
+    const route = activeRoute();
     this.legs = activeMap().legs.map(resolveLeg);
     this.villageStyles = activeMap().villages;
-    const pos = [60, 0.16 * L, 0.33 * L, 0.5 * L, 0.66 * L, 0.82 * L, L - 90];
-    this.stops = names.map(([name, nameNe], k) => ({
-      name,
-      nameNe,
+    // place stops in proportion to their real distances, but keep every
+    // stretch long enough to drive (min gap) and fit the whole route in L
+    const rs = route.stops;
+    const n = rs.length;
+    const a = 60;
+    const b = L - 90;
+    const total = Math.max(1, rs[n - 1].km - rs[0].km);
+    const minGap = Math.min(1200, ((b - a) / (n - 1)) * 0.8);
+    const pos = rs.map((st) => a + ((st.km - rs[0].km) / total) * (b - a));
+    for (let k = 1; k < n; k++) pos[k] = Math.max(pos[k], pos[k - 1] + minGap);
+    // squeeze back if the min gaps pushed the end past b
+    if (pos[n - 1] > b) {
+      for (let k = n - 1; k > 0; k--) pos[k] = Math.min(pos[k], k === n - 1 ? b : pos[k + 1] - minGap);
+    }
+    this.stops = rs.map((st, k) => ({
+      name: st.name,
+      nameNe: st.nameNe,
       s: Math.round(pos[k]),
-      kind: k === 0 ? 'start' : k === names.length - 1 ? 'end' : 'stop',
+      kind: k === 0 ? 'start' : k === n - 1 ? 'end' : 'stop',
+      km: st.km,
+      break: k > 0 && k < n - 1 ? st.break : undefined,
+      hotel: st.hotel,
     }));
+  }
+
+  /** Real-world km at arc length s (piecewise linear between the stops). */
+  realKmAt(s: number): number {
+    const st = this.stops;
+    if (s <= st[0].s) return st[0].km;
+    for (let k = 1; k < st.length; k++) {
+      if (s <= st[k].s) return st[k - 1].km + ((s - st[k - 1].s) / (st[k].s - st[k - 1].s)) * (st[k].km - st[k - 1].km);
+    }
+    return st[st.length - 1].km;
+  }
+
+  /**
+   * Give every stretch its own set piece, suited to the kind of road and never
+   * the same twice on a route (with long routes, never on two stretches in a row).
+   */
+  private planSetPieces(rng: Rng) {
+    const used = new Map<LegFeature, number>();
+    const CLEAR = 170; // keep set pieces out of the villages
+    this.setPieces = [];
+    this.legs.forEach((leg, k) => {
+      const a = this.stops[k].s + CLEAR;
+      const b = this.stops[k + 1].s - CLEAR;
+      let f = leg.feature;
+      if (!f) {
+        const prefs = FEATURE_PREFS[leg.kind];
+        const fresh = prefs.filter((x) => !used.has(x));
+        const pool = fresh.length ? fresh : prefs.filter((x) => used.get(x) !== k - 1);
+        // any of the three best fits, so every new road brings different set pieces
+        f = pool.length ? pool[rng.int(0, Math.min(2, pool.length - 1))] : 'none';
+      }
+      leg.feature = f;
+      if (f === 'none' || b - a < 120) {
+        leg.feature = 'none';
+        return;
+      }
+      used.set(f, k);
+      const len = Math.min(f === 'ladder' ? 700 : PIECE_LEN[f], b - a);
+      const slack = b - a - len;
+      const s0 = a + slack * rng.range(0.3, 0.7);
+      const s1 = s0 + len;
+      const mid = (s0 + s1) / 2;
+      const at = f === 'school' ? [s0 + 18, s1 - 18] : f === 'checkpost' || f === 'bridge' ? [mid] : [];
+      this.setPieces.push({ kind: f, leg: k, s0, s1, at });
+    });
+  }
+
+  /** The set piece covering s (with `pad` metres either side), if any. */
+  pieceAt(s: number, pad = 0): SetPiece | null {
+    for (const p of this.setPieces) if (s >= p.s0 - pad && s <= p.s1 + pad) return p;
+    return null;
+  }
+
+  roughAt(s: number): number {
+    return this.lerpArr(this.roughMask, s);
   }
 
   private inVillage(s0: number, s1: number): number | null {
@@ -361,6 +463,11 @@ export class RoadPath {
       const half = st.kind === 'stop' ? 85 : 130;
       for (let i = this.idx(st.s - half); i <= this.idx(st.s + half); i++) forced[i] = 1;
     }
+    // check posts, school zones and bridges sit on straight road
+    for (const sp of this.setPieces) {
+      if (sp.kind !== 'checkpost' && sp.kind !== 'school' && sp.kind !== 'bridge') continue;
+      for (let i = this.idx(sp.s0 - 30); i <= this.idx(sp.s1 + 20); i++) forced[i] = 1;
+    }
     const firstForced = (a: number, b: number) => {
       for (let i = a; i < Math.min(b, n); i++) if (forced[i]) return i;
       return -1;
@@ -374,10 +481,13 @@ export class RoadPath {
         continue;
       }
       const leg = this.legAt(this.sOf(i));
-      const maxH = (leg.maxHeadingDeg * Math.PI) / 180;
-      i += Math.round(rng.range(leg.straight[0], leg.straight[1]) / this.step);
+      // the ghumti ladder: switchback after switchback with short straights between
+      const ladder = this.pieceAt(this.sOf(i))?.kind === 'ladder';
+      const maxH = ((ladder ? Math.max(leg.maxHeadingDeg, 84) : leg.maxHeadingDeg) * Math.PI) / 180;
+      const straight = ladder ? rng.range(10, 26) : rng.chance(leg.sbend) ? rng.range(0, 4) : rng.range(leg.straight[0], leg.straight[1]);
+      i += Math.round(straight / this.step);
       if (i >= n) break;
-      const hairpin = rng.chance(leg.hairpin);
+      const hairpin = rng.chance(ladder ? 0.92 : leg.hairpin);
       const target = -side * (hairpin ? rng.range(maxH * 0.85, maxH) : rng.range(maxH * 0.25, maxH * 0.85));
       const delta = target - rel;
       const R = hairpin ? rng.range(C.minRadius, C.minRadius + 10) : rng.range(leg.curveR[0], leg.curveR[1]);
@@ -389,7 +499,8 @@ export class RoadPath {
         i = ff; // run straight into the village
         continue;
       }
-      side = -side;
+      // by rivers and on the plains the road often bends the same way twice
+      if (!rng.chance(leg.meander)) side = -side;
       const kmax = delta / arc;
       const tr = Math.max(1, Math.round(trans / this.step));
       for (let k = 0; k < len && i + k < n; k++) {
@@ -467,6 +578,12 @@ export class RoadPath {
       // villages are flatter
       let v = 0;
       for (const st of this.stops) v = Math.max(v, 1 - smoothstep(60, 140, Math.abs(si - st.s)));
+      // rolling crests (ridges, plains): blind summits and dips
+      const leg = this.legAt(si);
+      if (leg.undulate > 0) g += leg.undulate * Math.sin((si / 165) * Math.PI * 2 + this.legIndex(si) * 1.7);
+      // bridges, check posts and school zones are level
+      const sp = this.pieceAt(si, 40);
+      if (sp && (sp.kind === 'bridge' || sp.kind === 'checkpost' || sp.kind === 'school')) v = Math.max(v, 0.8);
       g *= 1 - 0.85 * v;
       this.grade[i] = clamp(g, -C.maxGrade, C.maxGrade);
     }
@@ -483,6 +600,16 @@ export class RoadPath {
     }
     // vertical smoothing
     this.py.set(movingAverage(this.py, 12));
+    // speed breakers in school zones
+    for (const sp of this.setPieces) {
+      if (sp.kind !== 'school') continue;
+      for (const h of sp.at) {
+        for (let i = this.idx(h - 2.2); i <= this.idx(h + 2.2); i++) {
+          const x = (this.sOf(i) - h) / 2.2;
+          if (Math.abs(x) <= 1) this.py[i] += 0.13 * Math.cos((x * Math.PI) / 2) ** 2;
+        }
+      }
+    }
     for (let i = 1; i < n - 1; i++) this.grade[i] = (this.py[i + 1] - this.py[i - 1]) / (2 * this.step);
   }
 
@@ -500,6 +627,11 @@ export class RoadPath {
         for (let i = this.idx(s); i < this.idx(s + len); i++) w[i] = C.narrowWidth;
         s += len + 90;
       } else s += len;
+    }
+    // set pieces that squeeze the road
+    for (const sp of this.setPieces) {
+      const sq = sp.kind === 'roadworks' ? Math.min(C.narrowWidth, 4.7) : sp.kind === 'landslide' ? Math.min(C.narrowWidth, 4.9) : sp.kind === 'overhang' ? C.narrowWidth : 0;
+      if (sq) for (let i = this.idx(sp.s0); i <= this.idx(sp.s1); i++) w[i] = sq;
     }
     this.width.set(movingAverage(w, 15));
     // guards per 40 m segment
@@ -523,7 +655,29 @@ export class RoadPath {
       const cs = mids[Math.min(mids.length - 1, Math.round(((q + 0.5) / nc) * mids.length - 0.5))] + rng.range(-60, 60);
       if (this.inVillage(cs - 120, cs + 120) !== null) continue;
       this.crossings.push(cs);
+      this.crossingHill.push(false);
       for (let i = this.idx(cs - 30); i <= this.idx(cs + 30); i++) this.guard[i] = 1;
+    }
+    // bridges at real places (e.g. the Muglin bridge before the bazaar)
+    this.stops.forEach((st, k) => {
+      const off = this.villageStyles[k]?.crossing;
+      if (off === undefined) return;
+      const cs = st.s + off;
+      if (cs < 60 || cs > this.length - 60) return;
+      this.crossings.push(cs);
+      this.crossingHill.push(true);
+      for (let i = this.idx(cs - 30); i <= this.idx(cs + 30); i++) this.guard[i] = 1;
+    });
+    // set pieces: barriers / walls / open edges, and khola bridges
+    for (const sp of this.setPieces) {
+      const g: GuardType | -1 = sp.kind === 'roadworks' ? 2 : sp.kind === 'landslide' || sp.kind === 'overhang' ? 1 : -1;
+      if (g >= 0) for (let i = this.idx(sp.s0 - 10); i <= this.idx(sp.s1 + 10); i++) this.guard[i] = g as GuardType;
+      if (sp.kind === 'bridge') {
+        const cs = sp.at[0];
+        this.crossings.push(cs);
+        this.crossingHill.push(true);
+        for (let i = this.idx(cs - 30); i <= this.idx(cs + 30); i++) this.guard[i] = 1;
+      }
     }
     this.crossMask = new Float32Array(this.n);
     for (const cs of this.crossings) for (let i = this.idx(cs - 45); i <= this.idx(cs + 45); i++) this.crossMask[i] = Math.max(this.crossMask[i], 1 - smoothstep(24, 42, Math.abs(this.sOf(i) - cs)));
@@ -565,6 +719,23 @@ export class RoadPath {
         slide[i] = Math.max(slide[i], 1 - smoothstep(half, half + 10, Math.abs(this.sOf(i) - c)));
       }
     }
+    // a fresh landslide right across the road
+    for (const sp of this.setPieces) {
+      if (sp.kind !== 'landslide') continue;
+      for (let i = this.idx(sp.s0 - 12); i <= this.idx(sp.s1 + 12); i++) {
+        const x = this.sOf(i);
+        slide[i] = Math.max(slide[i], 1 - smoothstep(0, 12, Math.max(sp.s0 - x, x - sp.s1, 0)));
+      }
+    }
+    // loose gravel / mud on the road surface
+    this.roughMask = new Float32Array(n);
+    for (const sp of this.setPieces) {
+      if (sp.kind !== 'roadworks' && sp.kind !== 'landslide') continue;
+      for (let i = this.idx(sp.s0 - 6); i <= this.idx(sp.s1 + 6); i++) {
+        const x = this.sOf(i);
+        this.roughMask[i] = 1 - smoothstep(0, 6, Math.max(sp.s0 - x, x - sp.s1, 0));
+      }
+    }
     this.terraceMask.set(movingAverage(terr, 20));
     this.slideMask = slide;
     for (let i = 0; i < n; i++) {
@@ -572,6 +743,11 @@ export class RoadPath {
       const k = this.nearestStop(s);
       const keep = this.villageStyles[k]?.keepForest ? 0.25 : 0.8;
       this.forestMask[i] = clamp((0.75 + 0.5 * fbm2(s / 200, 9.1, 2)) * this.legAt(s).forest - this.villageMask[i] * keep - slide[i], 0, 1) * activeMap().forest;
+    }
+    // thick forest around a tree tunnel
+    for (const sp of this.setPieces) {
+      if (sp.kind !== 'treeTunnel') continue;
+      for (let i = this.idx(sp.s0 - 40); i <= this.idx(sp.s1 + 40); i++) this.forestMask[i] = Math.max(this.forestMask[i], 0.9);
     }
   }
 
@@ -605,7 +781,9 @@ export class RoadPath {
       const ang = Math.abs(total);
       if (s0 > 40 && s1 < this.length - 40) {
         if (sign > 0 && ang > 0.55 && peak > 1 / 110) this.blindCorners.push({ s0, apex, s1 });
-        if (sign < 0 && ang > 0.6 && apex - waterfallLast > activeMap().waterfallGap && this.inVillage(apex - 40, apex + 40) === null) {
+        const sp = this.pieceAt(apex, 50);
+        if (sp?.kind === 'ladder' && ang > 1.5) sp.at.push(apex);
+        if (sign < 0 && ang > 0.6 && apex - waterfallLast > activeMap().waterfallGap && this.inVillage(apex - 40, apex + 40) === null && (!sp || sp.kind === 'ladder')) {
           this.waterfalls.push(apex);
           waterfallLast = apex;
           if (!activeMap().fords) for (let q = this.idx(apex - 20); q < this.idx(apex + 20); q++) this.guard[q] = 1; // bridge parapet
@@ -653,6 +831,8 @@ export class RoadPath {
       depth[i] = d;
       floor[i] = f;
       cut[i] = leg.cut;
+      const sp = this.pieceAt(s, 25);
+      if (sp?.kind === 'overhang') cut[i] = 1;
       plain[i] = leg.plain;
       tea[i] = t;
     }

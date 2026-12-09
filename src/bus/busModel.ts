@@ -4,6 +4,7 @@ import { GeoBuilder, mat, vertexColorMaterial } from '../utils/geo';
 import { BUS_TYPES, type BusId } from './busTypes';
 import { textTexture } from '../scenery/textures';
 import { activeMap } from '../game/maps';
+import { buildCabinDecor } from './cabinDecor';
 
 /**
  * Nepali buses, built from boxes. Shape + livery come from busTypes.ts.
@@ -27,6 +28,8 @@ export interface BusModel {
   steeringWheel: THREE.Object3D;
   driverEye: THREE.Object3D;
   headlights: THREE.Object3D[];
+  charm: THREE.Object3D; // hanging cabin charm (swings)
+  flames: THREE.Object3D[]; // diyo flame (flickers)
 }
 
 export function buildBus(id: BusId = 'pahadi'): BusModel {
@@ -370,9 +373,10 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   ig.box(0.5, 0.06, W - 0.2, dashX - 0.05, 1.84 + dy, 0, coach ? '#2a2a2a' : '#6b1f1f');
   if (!coach) {
     for (let k = 0; k < 14; k++) ig.ico(0.03, 0, dashX + 0.2, 1.88 + dy, -1.0 + k * 0.15, k % 2 ? '#ff9f0a' : '#ffd21f');
-    ig.box(0.1, 0.13, 0.15, dashX + 0.12, 1.92 + dy, -0.35, '#d4a017');
-    ig.box(0.09, 0.1, 0.12, dashX + 0.08, 1.92 + dy, -0.35, '#c0392b');
   }
+  // Ganesh murti, diyo, stickers, charm etc.
+  const decor = buildCabinDecor({ frontX, dashX, dashTop: 1.87 + dy, roofY, W, fancy: !coach });
+  interior.add(decor.group);
   const pillar = coach ? '#2b2b2b' : '#f4ead2';
   for (const z of [-W / 2 + 0.06, W / 2 - 0.06]) ig.box(0.12, upperH, 0.12, frontX - 0.08, lowerTop + upperH / 2, z, pillar);
   ig.box(0.1, 0.12, W, frontX - 0.08, roofY, 0, pillar);
@@ -393,7 +397,7 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   ig.box(0.5, 0.12, 0.5, frontX - 1.55, 1.45 + dy * 0.5, 0.6, coach ? '#222' : '#5a3a2a');
   ig.box(0.12, 0.7, 0.5, frontX - 1.85, 1.8 + dy * 0.5, 0.6, coach ? '#222' : '#5a3a2a');
   ig.cyl(0.02, 0.02, 0.5, 5, frontX - 1.0, 1.25, 0.1, '#333', 0, 0, 0.3);
-  ig.ico(0.05, 0, frontX - 0.92, 1.5, 0.1, '#111');
+  ig.ico(0.05, 0, frontX - 0.92, 1.5, 0.1, coach ? '#111' : '#e8b923'); // gear knob (brass on local buses)
   interior.add(new THREE.Mesh(ig.build(), vertexColorMaterial()));
   // steering wheel (driver on the right, +Z)
   const sw = new THREE.Group();
@@ -421,5 +425,5 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   driverEye.position.set(frontX - 1.8, 2.5 + dy, 0.62);
   body.add(driverEye);
 
-  return { root, pitch, body, exterior, interior, wheels, frontPivots, door: doorPivot, doorX, doorZ, steeringWheel: sw, driverEye, headlights };
+  return { root, pitch, body, exterior, interior, wheels, frontPivots, door: doorPivot, doorX, doorZ, steeringWheel: sw, driverEye, headlights, charm: decor.charm, flames: decor.flames };
 }

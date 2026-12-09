@@ -13,6 +13,20 @@ export interface HudData {
   stopFractions: number[];
   stopsDone: number;
   doorsOpen: boolean;
+  gear: string; // R, N, 1..5
+  autoGear: boolean;
+  rpm: number; // 0..~1.3 of redline
+  clock: string; // "9:40 AM"
+  hunger: number; // 0..100
+}
+
+export interface BreakHud {
+  icon: string;
+  title: string; // "चिया विश्राम · Tea break"
+  place: string;
+  status: string; // "12 min left" / "Getting back on 6/14"
+  frac: number; // 0..1 progress
+  canSkip: boolean;
 }
 
 export const rupees = (n: number) => 'रु ' + Math.round(n).toLocaleString('en-IN');
@@ -26,6 +40,11 @@ export class Hud {
   private acc = 0;
   onCamera?: () => void;
   onPause?: () => void;
+  onGearMode?: () => void;
+  onRadio?: () => void;
+  onSkipBreak?: () => void;
+  onAutopilot?: () => void;
+  private apText = '';
 
   constructor() {
     const r = document.createElement('div');
@@ -35,12 +54,16 @@ export class Hud {
         <div class="stat"><span class="ico">💰</span><span id="h-money">रु 0</span></div>
         <div class="stat"><span class="ico">👥</span><span id="h-pax">0</span><small id="h-cap">/40</small></div>
         <div class="stat"><span class="ico">🔧</span><div class="bar"><i id="h-health"></i></div></div>
+        <div class="stat"><span class="ico">🕖</span><span id="h-clock">7:00 AM</span></div>
+        <div class="stat" title="Hunger: stop at a hotel for tea / khana"><span class="ico">🍛</span><div class="bar"><i id="h-hunger"></i></div></div>
       </div>
       <div id="hud-top" class="hud-panel">
         <div id="next-stop">Next: <span id="h-stop">—</span><span class="dist" id="h-dist"></span></div>
         <div id="route"><div class="fill" id="h-fill"></div><span class="busmark" id="h-busmark">🚌</span></div>
       </div>
       <div id="hud-right">
+        <button class="icon-btn" id="h-ai" title="Autopilot: let the AI drive (I)">🤖</button>
+        <button class="icon-btn" id="h-radio" title="Radio (G)">📻</button>
         <button class="icon-btn" id="h-cam" title="Camera (C)">🎥</button>
         <button class="icon-btn" id="h-pause" title="Pause (P)">⏸</button>
       </div>
@@ -59,22 +82,91 @@ export class Hud {
           <text x="118" y="100" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="9">km/h</text>
         </svg>
       </div>
+      <div id="gearbox" class="hud-panel" title="Gearbox: click or M to switch auto / manual">
+        <div class="gb-rpm"><i id="h-rpm"></i></div>
+        <div class="gb-main"><span id="h-gear">1</span><small id="h-gmode">AUTO</small></div>
+      </div>
       <div id="keys-hint" class="hud-panel">
-        <b>W</b><b>S</b> drive/brake · <b>A</b><b>D</b> steer · <b>␣</b> handbrake<br/>
-        <b>H</b> horn · <b>E</b> doors · <b>C</b> camera · <b>P</b> pause
+        <b>W</b><b>S</b> drive/brake (<b>⇧</b> gentle) · <b>A</b><b>D</b> steer · <b>␣</b> handbrake<br/>
+        <b>X</b><b>Z</b> gear up/down · <b>1</b>-<b>5</b> <b>R</b> <b>N</b> · <b>M</b> auto/manual<br/>
+        <b>H</b> horn · <b>E</b> doors · <b>G</b> radio · <b>C</b> camera · <b>V</b> look around · <b>I</b> autopilot · <b>P</b> pause
+      </div>
+      <div id="radio-chip" class="hud-panel hidden"></div>
+      <div id="ai-chip" class="hud-panel hidden"></div>
+      <div id="say" class="hidden"><div class="who" id="say-who"></div><div class="ne" id="say-ne"></div><div class="roman" id="say-roman"></div></div>
+      <div id="break" class="hud-panel hidden">
+        <div class="br-head"><span class="br-icon" id="br-icon">☕</span><div><div class="br-title" id="br-title"></div><div class="br-place" id="br-place"></div></div></div>
+        <div class="bar"><i id="br-bar"></i></div>
+        <div class="br-foot"><span id="br-status"></span><button class="btn br-skip" id="br-skip">⏩ Call them back (F)</button></div>
       </div>
       <div id="toasts"></div>
       <div id="prompt" class="hidden"></div>
     `;
     document.body.appendChild(r);
     this.root = r;
-    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc']) {
+    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip']) {
       this.el[id] = r.querySelector('#' + id) as HTMLElement;
     }
     this.needle = r.querySelector('#h-needle') as SVGLineElement;
     this.speedTxt = r.querySelector('#h-kmh') as SVGTextElement;
     (r.querySelector('#h-cam') as HTMLElement).addEventListener('click', () => this.onCamera?.());
     (r.querySelector('#h-pause') as HTMLElement).addEventListener('click', () => this.onPause?.());
+    this.el['gearbox'].addEventListener('click', () => this.onGearMode?.());
+    this.el['h-radio'].addEventListener('click', () => this.onRadio?.());
+    this.el['br-skip'].addEventListener('click', () => this.onSkipBreak?.());
+    this.el['h-ai'].addEventListener('click', () => this.onAutopilot?.());
+  }
+
+  /** Now-playing chip (null = radio off). */
+  setRadio(label: string | null) {
+    const c = this.el['radio-chip'];
+    c.classList.toggle('hidden', !label);
+    this.el['h-radio'].classList.toggle('on', !!label);
+    if (label) c.textContent = `🎵 ${label}`;
+  }
+
+  /** Autopilot badge: null = off, otherwise a short status ("42 km/h", "at stop"). */
+  setAutopilot(status: string | null) {
+    const c = this.el['ai-chip'];
+    c.classList.toggle('hidden', status === null);
+    this.el['h-ai'].classList.toggle('on', status !== null);
+    const t = status ? `🤖 AUTOPILOT · ${status}` : '🤖 AUTOPILOT';
+    if (status !== null && t !== this.apText) {
+      this.apText = t;
+      c.textContent = t;
+    }
+  }
+
+  /** Conductor / passenger subtitle. */
+  say(who: 'conductor' | 'passenger', ne: string, roman: string) {
+    const b = this.el['say'];
+    b.classList.remove('hidden');
+    b.classList.toggle('passenger', who === 'passenger');
+    this.el['say-who'].textContent = who === 'conductor' ? '🧢 खलासी · Conductor' : '🧑 यात्रु · Passenger';
+    this.el['say-ne'].textContent = ne;
+    this.el['say-roman'].textContent = roman;
+    // restart the pop-in animation
+    b.style.animation = 'none';
+    void b.offsetWidth;
+    b.style.animation = '';
+  }
+
+  hideSay() {
+    this.el['say'].classList.add('hidden');
+  }
+
+  /** Tea / khana break panel (null hides it). */
+  setBreak(b: BreakHud | null, skipLabel?: string) {
+    const p = this.el['break'];
+    p.classList.toggle('hidden', !b);
+    if (!b) return;
+    this.el['br-icon'].textContent = b.icon;
+    if (this.el['br-title'].textContent !== b.title) this.el['br-title'].textContent = b.title;
+    if (this.el['br-place'].textContent !== b.place) this.el['br-place'].textContent = b.place;
+    this.el['br-status'].textContent = b.status;
+    this.el['br-bar'].style.width = `${Math.round(b.frac * 100)}%`;
+    this.el['br-skip'].classList.toggle('hidden', !b.canSkip);
+    if (skipLabel && this.el['br-skip'].textContent !== skipLabel) this.el['br-skip'].textContent = skipLabel;
   }
 
   setVisible(v: boolean) {
@@ -99,11 +191,22 @@ export class Hud {
     const ang = -125 + f * 250;
     this.needle.setAttribute('transform', `rotate(${ang.toFixed(1)} 75 70)`);
     this.el['h-arc'].setAttribute('stroke-dasharray', `${(f * 100).toFixed(1)} 100`);
+    const rpm = this.el['h-rpm'];
+    rpm.style.height = `${Math.min(100, (d.rpm / 1.1) * 100).toFixed(0)}%`;
+    rpm.classList.toggle('red', d.rpm > 0.95);
+    if (this.el['h-gear'].textContent !== d.gear) this.el['h-gear'].textContent = d.gear;
+    const mode = d.autoGear ? 'AUTO' : 'MANUAL';
+    if (this.el['h-gmode'].textContent !== mode) this.el['h-gmode'].textContent = mode;
+    this.el['gearbox'].classList.toggle('manual', !d.autoGear);
     this.acc += dt;
     if (this.acc < 0.08) return;
     this.acc = 0;
     this.speedTxt.textContent = String(Math.round(d.kmh));
     this.el['h-money'].textContent = rupees(d.money);
+    if (this.el['h-clock'].textContent !== d.clock) this.el['h-clock'].textContent = d.clock;
+    const hu = this.el['h-hunger'];
+    hu.style.width = `${Math.max(3, Math.min(100, d.hunger))}%`;
+    hu.style.background = d.hunger < 50 ? 'var(--leaf)' : d.hunger < 75 ? 'var(--marigold)' : 'var(--crimson)';
     this.el['h-pax'].textContent = String(d.passengers);
     this.el['h-cap'].textContent = '/' + d.capacity;
     const h = this.el['h-health'];

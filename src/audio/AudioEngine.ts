@@ -7,6 +7,7 @@ import { CONFIG } from '../game/config';
 export interface AudioFrame {
   speed: number; // m/s
   throttle: number;
+  rpm: number; // engine revs, 0..~1.3 of redline
   brake: number;
   horn: boolean;
   waterProximity: number; // 0..1
@@ -17,8 +18,8 @@ export interface AudioFrame {
 
 export class AudioEngine {
   ctx: AudioContext | null = null;
-  private master!: GainNode;
-  private noise!: AudioBuffer;
+  master!: GainNode; // shared with the bus radio
+  noise!: AudioBuffer;
   private engGain!: GainNode;
   private engOsc1!: OscillatorNode;
   private engOsc2!: OscillatorNode;
@@ -177,13 +178,8 @@ export class AudioEngine {
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
     const v = Math.abs(f.speed);
-    // fake gearbox: 5 gears
-    const gears = [0, 3.5, 7, 11, 15, 30];
-    let g = 0;
-    while (g < gears.length - 2 && v > gears[g + 1]) g++;
-    const span = gears[g + 1] - gears[g];
-    const x = Math.min(1, (v - gears[g]) / span);
-    const rpm = 0.25 + x * 0.75 * (1 - g * 0.05) + f.throttle * 0.12;
+    // revs come from the bus gearbox
+    const rpm = Math.min(1.3, f.rpm) + f.throttle * 0.08;
     const freq = 32 + rpm * 62;
     this.engOsc1.frequency.setTargetAtTime(freq, t, 0.06);
     this.engOsc2.frequency.setTargetAtTime(freq * 0.5 + 0.7, t, 0.06);
@@ -254,6 +250,21 @@ export class AudioEngine {
   airHiss(peak = 0.4, dur = 0.5) {
     if (!this.ctx) return;
     this.noiseBurst('highpass', 2500, 0.5, peak, 0.01, dur);
+  }
+
+  /** Gearbox refusing a shift. */
+  grind() {
+    if (!this.ctx) return;
+    this.noiseBurst('bandpass', 900, 2.5, 0.22, 0.01, 0.28);
+  }
+
+  /** Conductor slapping the side of the bus: "dhyap dhyap!" (= go). */
+  slap(times = 2) {
+    if (!this.ctx) return;
+    for (let k = 0; k < times; k++) {
+      this.noiseBurst('lowpass', 520, 1.2, 0.55, 0.004, 0.16, k * 0.22);
+      this.tone('sine', 140, 60, 0.35, 0.004, 0.12, k * 0.22);
+    }
   }
 
   door(open: boolean) {

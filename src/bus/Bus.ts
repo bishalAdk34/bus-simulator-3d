@@ -45,12 +45,27 @@ export class Bus {
   private rollV = 0;
   private dive = 0;
   private slopePitch = 0;
+  private shakeT = 0;
+  /** body bounce on loose gravel / mud (visual) */
+  private bounce = 0;
   private wheelSpin = 0;
   private fallT = 0;
   private fv = new THREE.Vector3();
   private fAng = new THREE.Vector3();
   scraping = false;
   events: BusEvent[] = [];
+  /** -1 = reverse, 0 = neutral, 1..5 = forward gears */
+  gear = 1;
+  autoGear = true;
+  /** engine revs, 0..~1.3 of redline (≥1 = at/over the limiter) */
+  rpm = 0.18;
+  private shiftT = 0;
+  private autoCool = 0;
+  private charmX = 0;
+  private charmZ = 0;
+  private charmVx = 0;
+  private charmVz = 0;
+  private flameT = 0;
 
   typeId: BusId;
 
@@ -86,9 +101,71 @@ export class Bus {
     this.doorT = 0;
     this.roll = this.rollV = this.dive = 0;
     this.fallT = 0;
+    this.gear = 1;
+    this.rpm = 0.18;
+    this.shiftT = this.autoCool = 0;
     this.model.root.rotation.set(0, 0, 0);
     this.model.pitch.rotation.set(0, 0, 0);
     this.syncModel(0);
+  }
+
+  /** Top speed (m/s) of a gear at the redline. */
+  gearTopSpeed(g: number): number {
+    const B = CONFIG.bus;
+    if (g < 0) return B.maxReverse;
+    return B.maxSpeed * B.gearTop[Math.max(0, Math.min(B.gearTop.length, g) - 1)];
+  }
+
+  get topGear(): number {
+    return CONFIG.bus.gearTop.length;
+  }
+
+  /** Gear label for the HUD: R, N, 1..5. */
+  get gearLabel(): string {
+    return this.gear < 0 ? 'R' : this.gear === 0 ? 'N' : String(this.gear);
+  }
+
+  private selectGear(g: number, instant = false) {
+    if (g === this.gear) return;
+    this.gear = g;
+    this.shiftT = instant ? 0 : CONFIG.bus.shiftTime;
+  }
+
+  /**
+   * Manual gear change. Returns an error message if the box refuses
+   * (e.g. reverse while still rolling forward), otherwise null.
+   */
+  shiftTo(g: number): string | null {
+    g = Math.max(-1, Math.min(this.topGear, g));
+    if (g === this.gear) return null;
+    if (g === -1 && this.speed > 1) return 'Stop before selecting reverse';
+    if (g > 0 && this.speed < -1) return 'Stop before selecting a forward gear';
+    // refuse a downshift that would over-rev the engine badly
+    if (g > 0 && this.speed > 0 && this.speed > this.gearTopSpeed(g) * 1.15) return `Too fast for gear ${g}`;
+    this.selectGear(g);
+    return null;
+  }
+
+  shiftBy(d: number): string | null {
+    return this.shiftTo(this.gear + d);
+  }
+
+  /** Automatic box: shift on revs, kick down for hills / hard throttle. */
+  private autoShift(v: number, throttle: number, dt: number) {
+    const B = CONFIG.bus;
+    this.autoCool = Math.max(0, this.autoCool - dt);
+    const g = this.gear;
+    if (g < 1 || this.autoCool > 0 || this.shiftT > 0) return;
+    const r = Math.max(0, v) / this.gearTopSpeed(g);
+    let to = g;
+    if (g < this.topGear && (r > (throttle > 0 ? B.autoUpRpm : 1.02))) to = g + 1;
+    else if (g > 1 && r < B.autoDownRpm) to = g - 1;
+    // kick-down: flooring it while slowing (a climb) drops a gear if it fits under the redline
+    else if (g > 1 && throttle > 0.9 && this.longAccel < 0.15 && v / this.gearTopSpeed(g - 1) < 0.72) to = g - 1;
+    if (to !== g) {
+      this.selectGear(to);
+      this.autoCool = 1.0;
+    }
   }
 
   /** Note: events accumulate; the game clears `events` after reading them each frame. */
@@ -119,17 +196,50 @@ export class Bus {
 
     let a = gravityA;
     let resist = B.rollingResist + B.airDrag * v * v; // opposes motion
-    if (input.throttle > 0) {
-      if (v >= -0.3) {
-        const f = Math.max(0, 1 - (Math.max(v, 0) / B.maxSpeed) ** 2);
-        a += input.throttle * B.engineAccel * (0.35 + 0.65 * f) * (v > B.maxSpeed ? 0 : 1);
-      } else resist += B.brakeDecel * input.throttle; // throttle while rolling back = brake
-    }
-    if (input.brake > 0) {
-      if (v > 0.4) resist += B.brakeDecel * input.brake;
-      else if (input.throttle === 0) {
-        // reverse
-        if (v > -B.maxReverse) a -= input.brake * B.engineAccel * 0.6;
+
+    // ---- gearbox ----
+    let pedal = input.throttle; // what drives the engine
+    if (this.autoGear) {
+      // automatic: gas = forward, brake at a standstill = reverse
+      if (input.brake > 0 && input.throttle === 0 && v <= 0.4) {
+        if (this.gear !== -1) this.selectGear(-1, true);
+        pedal = input.brake;
+      } else if (this.gear === -1) {
+        if (input.throttle > 0 && v >= -0.3) this.selectGear(1, true);
+        else if (input.throttle > 0) {
+          resist += B.brakeDecel * input.throttle; // gas while rolling back = brake
+          pedal = 0;
+        }
+      } else if (this.gear === 0 && input.throttle > 0) this.selectGear(1, true);
+      if (input.brake > 0 && v > 0.4) resist += B.brakeDecel * input.brake;
+    } else if (input.brake > 0 && Math.abs(v) > 0.05) resist += B.brakeDecel * input.brake;
+    if (this.autoGear) this.autoShift(v, input.throttle, dt);
+    this.shiftT = Math.max(0, this.shiftT - dt);
+
+    const g = this.gear;
+    if (g === 0) {
+      this.rpm = damp(this.rpm, 0.18 + 0.8 * pedal, 6, dt); // free revving in neutral
+    } else {
+      const dir = g > 0 ? 1 : -1;
+      const top = this.gearTopSpeed(g);
+      const vd = v * dir; // speed in the gear's direction
+      const r = Math.max(0, vd) / top;
+      // clutch slip lets 1st and R pull away from a standstill
+      const slip = g === 1 || g === -1 ? 0.5 * pedal : 0;
+      this.rpm = damp(this.rpm, Math.max(0.18, r, slip), 12, dt);
+      if (this.shiftT <= 0) {
+        if (pedal > 0 && r < 1) {
+          let tc = 0.8 + 0.2 * Math.min(1, r / 0.6); // torque curve
+          if (g >= 2 && r < 0.3) tc *= 0.25 + 2.5 * r; // lugging a high gear at low revs
+          const torque = g > 0 ? B.gearTorque[g - 1] : 0.6;
+          a += dir * pedal * B.engineAccel * torque * tc;
+        }
+        if (vd > 0.3) {
+          // engine braking off-throttle (stronger in low gears), and hard when over-revving
+          const gt = g > 0 ? B.gearTorque[g - 1] / B.gearTorque[0] : 1;
+          if (pedal === 0) resist += B.engineBrake * Math.min(1.3, r) * gt;
+          if (r > 1) resist += (r - 1) * 3 * gt;
+        }
       }
     }
     if (input.handbrake) resist += B.handbrakeDecel;
@@ -166,6 +276,11 @@ export class Bus {
     // ---- height & visual pitch/roll ----
     this.y = p.heightAt(this.s);
     this.slopePitch = damp(this.slopePitch, Math.atan(slope), 8, dt);
+    // rattling over loose gravel and mud
+    const rough = p.roughAt(this.s);
+    this.shakeT += dt * (8 + Math.abs(nv) * 2.2);
+    const amp = rough * Math.min(1, Math.abs(nv) / 6) * 0.055;
+    this.bounce = amp * (Math.sin(this.shakeT * 2.3) + 0.6 * Math.sin(this.shakeT * 3.7 + 1.1));
     // spring-damped body roll
     const rollTarget = clamp(-lat * B.bodyRollFactor, -0.09, 0.09);
     this.rollV += ((rollTarget - this.roll) * 40 - this.rollV * 7) * dt;
@@ -300,18 +415,41 @@ export class Bus {
     }
   }
 
-  private syncModel(_dt: number) {
+  private syncModel(dt: number) {
     const m = this.model;
+    if (dt > 0 && m.interior.visible) this.swingCharm(dt);
     m.root.position.set(this.x, this.y, this.z);
     m.root.rotation.y = -this.heading;
     m.pitch.rotation.z = this.slopePitch;
     m.body.rotation.x = this.roll;
     m.body.rotation.z = this.dive;
+    m.body.position.y = this.bounce;
     for (const w of m.wheels) w.rotation.z = this.wheelSpin;
     for (const fp of m.frontPivots) fp.rotation.y = -this.steer;
     m.steeringWheel.rotation.z = -this.steer * 9;
     m.door.position.x = m.doorX - this.doorT * 0.95;
     m.door.position.z = m.doorZ - this.doorT * 0.07;
+  }
+
+  /** Cabin charm swings like a pendulum from the bus's accelerations; the diyo flame flickers. */
+  private swingCharm(dt: number) {
+    const m = this.model;
+    const k = 38; // stiffness (≈ 1 Hz pendulum)
+    const c = 1.6; // damping
+    // braking swings it forward, corners swing it outward
+    this.charmVx += (-k * this.charmX - c * this.charmVx - this.latAccel * 3.2) * dt;
+    this.charmVz += (-k * this.charmZ - c * this.charmVz - this.longAccel * 3.2) * dt;
+    this.charmX = clamp(this.charmX + this.charmVx * dt, -0.7, 0.7);
+    this.charmZ = clamp(this.charmZ + this.charmVz * dt, -0.6, 0.6);
+    m.charm.rotation.x = this.charmX;
+    m.charm.rotation.z = this.charmZ;
+    this.flameT += dt;
+    const t = this.flameT;
+    for (const f of m.flames) {
+      const s = 1 + 0.12 * Math.sin(t * 23) + 0.08 * Math.sin(t * 37 + 1.3);
+      f.scale.set(1, s, 1);
+      f.rotation.z = 0.08 * Math.sin(t * 9) - this.longAccel * 0.04;
+    }
   }
 
   get kmh() {

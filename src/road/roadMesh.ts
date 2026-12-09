@@ -11,6 +11,7 @@ export function roadMaterial(): THREE.MeshLambertMaterial {
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
+      vertexColors: true, // tint: loose gravel / mud on road-works and landslide stretches
     });
   }
   return _roadMat;
@@ -20,8 +21,10 @@ export function roadMaterial(): THREE.MeshLambertMaterial {
 export function buildRoadGeometry(path: RoadPath, i0: number, i1: number): THREE.BufferGeometry {
   const pos: number[] = [];
   const uv: number[] = [];
+  const col: number[] = [];
   const idx: number[] = [];
   const step = 2;
+  const mud = activeMap().surface === 'gravel' ? [0.86, 0.78, 0.66] : [0.78, 0.66, 0.5];
   let r = 0;
   const cols = 4; // skirtL, edgeL, edgeR, skirtR
   for (let i = i0; ; i += step) {
@@ -35,9 +38,13 @@ export function buildRoadGeometry(path: RoadPath, i0: number, i1: number): THREE
     const v = path.sOf(ii) / 16;
     const ds = [-hw - 0.05, -hw, hw, hw + 0.05];
     const ys = [y - 0.35, y, y, y - 0.35];
+    const r0 = path.roughMask[ii];
     for (let c = 0; c < cols; c++) {
       pos.push(x + rx * ds[c], ys[c], z + rz * ds[c]);
       uv.push(c <= 1 ? 0 : 1, v);
+      // patchy: rougher toward the edges
+      const k = Math.min(1, r0 * (c === 1 || c === 2 ? 0.9 + 0.1 * Math.sin(ii * 0.7 + c) : 1));
+      col.push(1 + (mud[0] - 1) * k, 1 + (mud[1] - 1) * k, 1 + (mud[2] - 1) * k);
     }
     if (r > 0) {
       const b = (r - 1) * cols;
@@ -52,6 +59,7 @@ export function buildRoadGeometry(path: RoadPath, i0: number, i1: number): THREE
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setIndex(idx);
   g.computeVertexNormals();
   g.computeBoundingSphere();

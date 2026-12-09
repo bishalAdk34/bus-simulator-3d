@@ -15,7 +15,11 @@ export interface Chunk {
   near: THREE.Group; // road, near terrain, scenery
   far: THREE.Group; // far terrain, river
   built: boolean;
+  /** GPU resources this chunk holds a reference to (for disposal) */
+  res?: Set<Disposable>;
 }
+
+type Disposable = THREE.BufferGeometry | THREE.Material | THREE.Texture;
 
 /** Something that adds scenery objects to a chunk (trees, villages, props...). */
 export type ChunkDecorator = (path: RoadPath, chunk: Chunk) => void;
@@ -23,8 +27,9 @@ export type ChunkDecorator = (path: RoadPath, chunk: Chunk) => void;
 /**
  * Chunked world. Every chunk covers CONFIG.road.chunkLength metres of road and
  * is built lazily (a couple per frame) once it comes within draw distance.
- * Chunks outside the draw distance are hidden (not destroyed) so nothing
- * rebuilds when driving back and forth.
+ * Chunks just outside the draw distance are hidden; chunks far away are
+ * destroyed (geometry, materials and textures freed, reference counted so
+ * shared resources survive) so long routes don't run out of memory.
  */
 export class World {
   chunks: Chunk[] = [];
@@ -37,6 +42,7 @@ export class World {
   treeDensity = 1;
   shadows = true;
   private waterTex: THREE.Texture;
+  private refs = new Map<Disposable, number>();
 
   constructor(private path: RoadPath, scene: THREE.Scene) {
     scene.add(this.group);
@@ -88,6 +94,7 @@ export class World {
     for (const d of this.decorators) list.push(() => d(p, c));
     list.push(() => {
       this.applyQualityToChunk(c);
+      this.retain(c);
       c.built = true;
     });
     return list;
@@ -120,17 +127,61 @@ export class World {
     }
   }
 
+  /** Collect and reference-count every geometry / material / texture in a chunk. */
+  private retain(c: Chunk) {
+    const res = new Set<Disposable>();
+    const visit = (o: THREE.Object3D) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) res.add(m.geometry);
+      const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+      if (mat) {
+        for (const x of Array.isArray(mat) ? mat : [mat]) {
+          res.add(x);
+          for (const v of Object.values(x)) if (v && (v as THREE.Texture).isTexture) res.add(v as THREE.Texture);
+        }
+      }
+    };
+    c.near.traverse(visit);
+    c.far.traverse(visit);
+    for (const r of res) this.refs.set(r, (this.refs.get(r) ?? 0) + 1);
+    c.res = res;
+  }
+
+  /** Destroy a built chunk; it is rebuilt from scratch if the bus comes back. */
+  private release(c: Chunk) {
+    for (const g of [c.near, c.far]) {
+      for (const ch of [...g.children]) g.remove(ch);
+      g.visible = false;
+    }
+    for (const r of c.res ?? []) {
+      const n = (this.refs.get(r) ?? 1) - 1;
+      if (n <= 0) {
+        this.refs.delete(r);
+        // never free the world's own shared materials / river texture
+        if (r !== this.terrainMat && r !== this.farMat && r !== this.riverMat && r !== this.waterTex) r.dispose();
+      } else this.refs.set(r, n);
+    }
+    c.res = undefined;
+    c.built = false;
+  }
+
   update(dt: number, camPos: THREE.Vector3, busS: number) {
     this.waterTex.offset.y -= dt * 0.05; // river ~1.5 m/s (texture repeats every 30 m)
     let best: Chunk | null = null;
     let bestScore = Infinity;
+    const keep = this.drawDistance * 2.3;
+    const want = this.drawDistance * 1.8;
     for (const c of this.chunks) {
       const d = c.center.distanceTo(camPos) - c.radius;
       if (c.built) {
+        if (d > keep) {
+          this.release(c);
+          continue;
+        }
         c.near.visible = d < this.drawDistance;
         c.far.visible = d < this.drawDistance * 1.7;
-      } else if (!this.queue || this.queue.chunk !== c) {
-        // build everything eventually, nearest (and ahead of the bus) first
+      } else if ((!this.queue || this.queue.chunk !== c) && d < want) {
+        // build what is in range, nearest (and ahead of the bus) first
         const sCenter = this.path.sOf((c.i0 + c.i1) / 2);
         const score = d + (sCenter < busS - 150 ? 2000 : 0);
         if (score < bestScore) {

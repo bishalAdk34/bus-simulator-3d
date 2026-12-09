@@ -45,6 +45,11 @@ export class GeoBuilder {
     return this.add(new THREE.IcosahedronGeometry(r, detail), color, m);
   }
 
+  /** Number of parts added so far (0 = nothing to build). */
+  get size(): number {
+    return this.parts.length;
+  }
+
   build(): THREE.BufferGeometry {
     const g = mergeGeometries(this.parts, false)!;
     g.computeBoundingSphere();

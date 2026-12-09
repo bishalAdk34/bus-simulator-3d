@@ -33,6 +33,8 @@ export class TouchControls {
       <div class="tc" id="t-hb">HANDBRAKE</div>
       <div class="tc small" id="t-horn">📯</div>
       <div class="tc small" id="t-doors">🚪</div>
+      <div class="tc gear" id="t-gup">▲</div>
+      <div class="tc gear" id="t-gdn">▼</div>
     `;
     document.body.appendChild(r);
     this.root = r;
@@ -57,6 +59,8 @@ export class TouchControls {
       if (on) input.fire('horn');
     });
     this.hold('t-doors', (on) => on && input.fire('doors'));
+    this.hold('t-gup', (on) => on && input.fire('gearUp'));
+    this.hold('t-gdn', (on) => on && input.fire('gearDown'));
     this.setupWheel();
     this.setMode('buttons');
   }
@@ -158,6 +162,11 @@ export class TouchControls {
     this.input.touch.steer = 0;
     this.wheelAngle = 0;
     this.applyWheel();
+  }
+
+  /** Gear buttons only show with the manual box (the HUD gearbox toggles the mode). */
+  setManual(m: boolean) {
+    for (const id of ['t-gup', 't-gdn']) (this.root.querySelector('#' + id) as HTMLElement).classList.toggle('hidden', !m);
   }
 
   setVisible(v: boolean) {

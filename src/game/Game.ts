@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { slug } from './routes';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CONFIG, type Quality } from './config';
 import { RoadPath } from '../road/RoadPath';
 import { World } from '../scenery/World';
@@ -6,6 +8,9 @@ import { Sky, PRESETS } from '../scenery/sky';
 import { Mountains } from '../scenery/mountains';
 import { decorateTrees } from '../scenery/trees';
 import { decorateVillages } from '../scenery/village';
+import { decorateLandmarks } from '../scenery/landmarks';
+import { decorateSetPieces } from '../scenery/setpieces';
+import { Hazards } from './hazards';
 import { decorateProps, flagTime } from '../scenery/props';
 import { WaterFx } from '../scenery/water';
 import { DustFx } from '../scenery/dust';
@@ -23,7 +28,13 @@ import { AudioEngine } from '../audio/AudioEngine';
 import { isMobile, loadProgress, loadSettings, saveProgress, saveSettings, type Progress, type Settings } from './save';
 import { clamp } from '../utils/noise';
 import { BUS_TYPES, type BusId } from '../bus/busTypes';
-import { activeMap, setActiveMap, type MapId } from './maps';
+import { activeMap, activeRoadNo, activeRoute, setActiveRoute } from './maps';
+import { BREAK_INFO } from './routes';
+import { Conductor } from './conductor';
+import { Radio } from '../audio/Radio';
+import { Autopilot } from './autopilot';
+
+const AUTOSTART = 'pahadi-bus.autostart';
 
 type State = 'loading' | 'menu' | 'playing' | 'paused' | 'crashed' | 'complete';
 
@@ -38,6 +49,12 @@ interface RunStats {
   honked: Set<number>;
   doorsWarned: boolean;
   fell: boolean;
+  extraMin: number; // clock minutes from breaks and waiting at stops
+  hunger: number; // 0..100
+  lastClock: number; // minutes since midnight, last frame
+  lastBreakIdx: number; // stop index of the last tea / khana break taken
+  musicAskedAt: number; // run time a passenger asked for music
+  leftBehind: number;
 }
 
 export class Game {
@@ -60,6 +77,14 @@ export class Game {
   audio = new AudioEngine();
   waterFx = new WaterFx();
   dust!: DustFx;
+  conductor = new Conductor();
+  hazards!: Hazards;
+  radio: Radio;
+  autopilot: Autopilot;
+  private prevAutoGear = true;
+  private calledApproach = -1;
+  private driven = false; // a run has been started on this world
+  private radioHintShown = false;
   settings: Settings;
   progress: Progress;
   mobile: boolean;
@@ -70,12 +95,21 @@ export class Game {
   private attractAngle = 0;
   private viewShifted = false;
   debugCam = false;
+  private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
 
   constructor(container: HTMLElement) {
     this.settings = loadSettings();
     this.progress = loadProgress();
     this.mobile = isMobile();
-    setActiveMap(this.settings.map); // must happen before the road and world are generated
+    // a fresh road every run: ?road=N replays a particular one
+    let road = Math.floor(Math.random() * 99999) + 1;
+    try {
+      const q = new URLSearchParams(location.search).get('road');
+      if (q && +q > 0) road = Math.floor(+q);
+    } catch {
+      /* ignore */
+    }
+    setActiveRoute(this.settings.route, road); // must happen before the road and world are generated
     document.body.classList.toggle('mobile', this.mobile);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.mobile, powerPreference: 'high-performance' });
@@ -93,11 +127,13 @@ export class Game {
     this.scene.add(this.mountains.group);
 
     this.world = new World(this.path, this.scene);
-    this.world.decorators.push(decorateTrees, decorateTea, decorateVillages, decorateProps, this.waterFx.decorate);
+    this.world.decorators.push(decorateTrees, decorateTea, decorateVillages, decorateLandmarks, decorateSetPieces, decorateProps, this.waterFx.decorate);
     this.bus = new Bus(this.path, this.settings.bus);
     this.scene.add(this.bus.model.root);
     this.stops = new StopManager(this.path, this.scene);
+    this.hazards = new Hazards(this.path);
     this.traffic = new Traffic(this.path, this.scene);
+    this.autopilot = new Autopilot(this.path, this.stops, this.traffic);
     this.dust = new DustFx(this.scene);
     this.dust.enabled = activeMap().surface === 'gravel';
     this.rig = new CameraRig(this.camera, this.path);
@@ -106,6 +142,13 @@ export class Game {
     this.hud.setStops(this.path.stops.slice(1).map((s) => s.s / this.path.length));
     this.hud.onCamera = () => this.input.fire('camera');
     this.hud.onPause = () => this.input.fire('pause');
+    this.hud.onGearMode = () => this.input.fire('gearMode');
+    this.hud.onRadio = () => this.input.fire('radio');
+    this.hud.onSkipBreak = () => this.input.fire('skipBreak');
+    this.hud.onAutopilot = () => this.input.fire('autopilot');
+    this.radio = new Radio(this.audio);
+    this.conductor.onShow = (who, ne, roman) => this.hud.say(who, ne, roman);
+    this.conductor.onHide = () => this.hud.hideSay();
     this.touch = new TouchControls(this.input);
     this.fpsMeter = new FpsMeter();
     this.menus = new Menus(this.settings, this.mobile);
@@ -127,7 +170,29 @@ export class Game {
     const focus = this.bus.model.root.position.clone();
     void this.world
       .prebuildAsync(focus, this.mobile ? 420 : 650, (f) => this.menus.setLoading(f))
-      .then(() => this.toMenu());
+      .then(() => {
+        this.toMenu();
+        // "Drive again" reloaded the page for a new road: go straight into the run
+        let auto = false;
+        try {
+          auto = sessionStorage.getItem(AUTOSTART) === '1';
+          sessionStorage.removeItem(AUTOSTART);
+        } catch {
+          /* ignore */
+        }
+        if (auto) {
+          // audio needs a user gesture after a reload: resume on the first key / tap
+          const wake = () => {
+            this.audio.start();
+            this.audio.resume();
+            window.removeEventListener('pointerdown', wake);
+            window.removeEventListener('keydown', wake);
+          };
+          window.addEventListener('pointerdown', wake);
+          window.addEventListener('keydown', wake);
+          this.startRun();
+        }
+      });
   }
 
   // ---------------- settings ----------------
@@ -139,7 +204,12 @@ export class Game {
     this.mountains.setHaze(p.haze);
     for (const h of this.bus.model.headlights) ((h as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(p.headlights ? '#fffbe0' : '#d8d2b8');
     this.audio.setVolume(s.volume);
+    this.radio.setVolume(s.musicVolume);
+    this.conductor.voice = s.voice;
+    this.conductor.volume = Math.min(1, 0.3 + s.volume);
     this.touch.setMode(s.steering);
+    this.bus.autoGear = s.transmission !== 'manual';
+    this.touch.setManual(!this.bus.autoGear);
     this.fpsMeter.setVisible(s.showFps);
   }
 
@@ -176,7 +246,7 @@ export class Game {
     m.onMenu = () => this.toMenu();
     m.onContinueFromStop = () => this.continueFromStop();
     m.onBusSelect = (id) => this.setBus(id);
-    m.onMapSelect = (id) => this.setMap(id);
+    m.onRouteSelect = (id) => this.setRoute(id);
     m.onSettingsChange = (s) => {
       this.settings = s;
       saveSettings(s);
@@ -196,10 +266,10 @@ export class Game {
     for (const h of this.bus.model.headlights) ((h as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(p.headlights ? '#fffbe0' : '#d8d2b8');
   }
 
-  /** Changing the landscape regenerates everything: save and reload the page. */
-  private setMap(id: MapId) {
-    if (id === activeMap().id) return;
-    this.settings.map = id;
+  /** Changing the route regenerates everything: save and reload the page. */
+  private setRoute(id: string) {
+    if (id === activeRoute().id) return;
+    this.settings.route = id;
     saveSettings(this.settings);
     location.reload();
   }
@@ -210,7 +280,45 @@ export class Game {
 
   // ---------------- state changes ----------------
   private resetRun() {
-    this.run = { fares: 0, tips: 0, hornBonus: 0, penalties: 0, comfort: 100, comfortSum: 0, time: 0, honked: new Set(), doorsWarned: false, fell: false };
+    this.run = {
+      fares: 0,
+      tips: 0,
+      hornBonus: 0,
+      penalties: 0,
+      comfort: 100,
+      comfortSum: 0,
+      time: 0,
+      honked: new Set(),
+      doorsWarned: false,
+      fell: false,
+      extraMin: 0,
+      hunger: 15,
+      lastClock: activeRoute().departHour * 60,
+      lastBreakIdx: -1,
+      musicAskedAt: -1e9,
+      leftBehind: 0,
+    };
+    this.calledApproach = -1;
+  }
+
+  /** In-game clock (minutes since midnight): real distance at the route's pace, plus breaks. */
+  private get clockMin(): number {
+    const r = activeRoute();
+    const st = this.path.stops;
+    const totalKm = Math.max(1, st[st.length - 1].km - st[0].km);
+    const perKm = (r.driveHours * 60) / totalKm;
+    return r.departHour * 60 + (this.path.realKmAt(this.bus.s) - st[0].km) * perKm + this.run.extraMin;
+  }
+
+  private clockText(min = this.clockMin): string {
+    const m = Math.floor(min) % (24 * 60);
+    const h = Math.floor(m / 60);
+    const mm = String(m % 60).padStart(2, '0');
+    return `${((h + 11) % 12) + 1}:${mm} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+
+  private get destStop() {
+    return this.path.stops[this.path.stops.length - 1];
   }
 
   private get money() {
@@ -219,19 +327,43 @@ export class Game {
 
   private toMenu() {
     this.state = 'menu';
+    this.setAutopilot(false);
     this.traffic.clear();
     this.stops.reset();
     this.bus.reset(this.path.stops[0].s + 10);
     this.rig.mode = 'chase';
     this.hud.setVisible(false);
     this.touch.setVisible(false);
+    this.conductor.clear();
+    this.radio.off();
+    this.hud.setRadio(null);
+    this.hud.setBreak(null);
     const st = this.path.stops;
-    this.menus.setTitleInfo(this.progress, `${st[0].name} → ${st[st.length - 1].name} · ${(this.path.length / 1000).toFixed(0)} km · ${st.length - 2} village stops`);
+    const r = activeRoute();
+    const breaks = st.filter((x) => x.break).length;
+    const realKm = st[st.length - 1].km - st[0].km;
+    this.menus.setTitleInfo(
+      this.progress,
+      `${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(r.departHour * 60)} · road #${activeRoadNo()}`,
+    );
     this.menus.show('title');
     this.audio.idle();
   }
 
   private startRun() {
+    // every run after the first gets a brand-new road: rebuild the world
+    if (this.driven) {
+      try {
+        sessionStorage.setItem(AUTOSTART, '1');
+      } catch {
+        /* ignore */
+      }
+      this.menus.show('loading');
+      this.menus.setLoading(0, 'Building a new road…');
+      location.reload();
+      return;
+    }
+    this.driven = true;
     if (this.viewShifted) {
       this.viewShifted = false;
       this.camera.clearViewOffset();
@@ -250,6 +382,8 @@ export class Game {
     this.traffic.clear();
     this.stops.reset();
     this.bus.reset(this.path.stops[0].s + 10);
+    this.jumpToStopFromUrl();
+    this.hazards.reset(this.bus.s);
     this.rig.mode = 'chase';
     this.rig.snap(this.bus);
     this.state = 'playing';
@@ -257,7 +391,89 @@ export class Game {
     this.hud.setVisible(true);
     this.touch.setVisible(this.mobile);
     this.hud.toast(`Next stop: ${this.path.stops[1].name}`, 'info');
+    this.hud.setBreak(null);
+    this.conductor.clear();
+    this.conductor.say('depart', { dest: this.destStop }, { prio: 3 });
+    this.hud.setRadio(this.radio.label);
     this.announceLeg(0);
+    this.autopilot.reset();
+    let watch = false;
+    try {
+      const q = new URLSearchParams(location.search);
+      watch = q.has('autopilot') || q.has('ai');
+    } catch {
+      /* ignore */
+    }
+    if (watch) this.setAutopilot(true);
+    else if (this.autopilot.on) this.setAutopilot(false);
+  }
+
+  /** I / 🤖: the bot drives (steering, pedals, doors, horn). Uses the automatic gearbox while on. */
+  private setAutopilot(on: boolean) {
+    if (on === this.autopilot.on) return;
+    this.autopilot.on = on;
+    this.autopilot.reset();
+    if (on) {
+      this.prevAutoGear = this.bus.autoGear;
+      this.bus.autoGear = true;
+      if (this.bus.gear <= 0) this.bus.shiftTo(1);
+    } else this.bus.autoGear = this.prevAutoGear;
+    this.hud.setAutopilot(on ? '' : null);
+    if (this.state === 'playing') this.hud.toast(on ? '🤖 Autopilot ON: sit back and watch (I to take over)' : '🤖 Autopilot OFF: you drive', 'info', 2600);
+  }
+
+  /**
+   * Dev / sightseeing: `?at=muglin` starts the route a little before that stop
+   * (matched by name, e.g. ?at=kurintar, ?at=kalanki) so a place can be looked at
+   * without driving there.
+   */
+  private jumpToStopFromUrl() {
+    let at: string | null = null;
+    try {
+      at = new URLSearchParams(location.search).get('at');
+    } catch {
+      /* ignore */
+    }
+    if (!at) return;
+    const key = slug(at);
+    const idx = this.path.stops.findIndex((st, k) => k > 0 && slug(st.name).startsWith(key));
+    if (idx < 1) {
+      this.hud.toast(`No stop called "${at}" on this route`, 'bad');
+      return;
+    }
+    const st = this.path.stops[idx];
+    this.stops.resumeAt(idx - 1); // earlier stops don't fire "missed"
+    this.calledApproach = -1;
+    this.bus.reset(Math.max(this.path.stops[idx - 1].s + 14, st.s - 260));
+    this.hud.toast(`⏩ Jumped to ${st.name}. Press V to look around`, 'info', 4000);
+  }
+
+  /** V: orbit camera around the bus. Drag = rotate, right-drag = pan, wheel = zoom. V again = back to driving view. */
+  private toggleLook() {
+    if (this.look) {
+      this.look.dispose();
+      this.look = null;
+      this.rig.snap(this.bus);
+      this.hud.toast('🎥 Back to driving view', 'info');
+      return;
+    }
+    const c = new OrbitControls(this.camera, this.renderer.domElement);
+    const b = this.bus.model.root.position;
+    c.target.set(b.x, b.y + 2, b.z);
+    c.enableDamping = true;
+    c.maxDistance = 500;
+    c.maxPolarAngle = Math.PI * 0.495;
+    c.screenSpacePanning = false; // pan along the ground
+    this.bus.model.exterior.visible = true;
+    this.bus.model.interior.visible = false;
+    for (const w of this.bus.model.wheels) w.visible = true;
+    if (this.camera.fov !== CONFIG.camera.fov) {
+      this.camera.fov = CONFIG.camera.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    c.update();
+    this.look = c;
+    this.hud.toast(this.mobile ? '👁 Look around: drag, pinch to zoom, two fingers to move' : '👁 Look around: drag to turn, right-drag to move, wheel to zoom. V to go back', 'info', 5000);
   }
 
   private pause() {
@@ -266,6 +482,8 @@ export class Game {
     this.menus.show('pause');
     this.touch.setVisible(false);
     this.audio.suspend();
+    this.radio.suspend();
+    this.conductor.pause();
   }
 
   private resume() {
@@ -274,6 +492,8 @@ export class Game {
     this.menus.show(null);
     this.touch.setVisible(this.mobile);
     this.audio.resume();
+    this.radio.resume();
+    this.conductor.resume();
     this.clock.update();
   }
 
@@ -297,8 +517,12 @@ export class Game {
     this.stops.resumeAt(idx);
     this.traffic.clear();
     this.bus.reset(st.s + 14);
+    this.autopilot.reset();
+    this.hazards.reset(this.bus.s);
     this.rig.snap(this.bus);
     this.run.comfort = Math.max(this.run.comfort, 60);
+    this.conductor.clear();
+    this.hud.setBreak(null);
     this.state = 'playing';
     this.menus.show(null);
     this.touch.setVisible(this.mobile);
@@ -313,9 +537,17 @@ export class Game {
     const r = this.run;
     const avg = r.time > 0 ? r.comfortSum / r.time : r.comfort;
     const earnings = this.money;
-    const score = Math.max(0, Math.round(earnings + avg * 12 + this.bus.health * 6 + Math.max(0, 720 - r.time) * 2));
-    const newBest = score > this.progress.bestScore;
+    // time bonus: ~2.4 min of play per game km is par (5 km practice = 12 min)
+    const par = (this.path.length / 1000) * 144;
+    const score = Math.max(0, Math.round(earnings + avg * 12 + this.bus.health * 6 + Math.max(0, par - r.time) * 2 - r.leftBehind * 150));
+    const rid = activeRoute().id;
+    const prevBest = this.progress.bestByRoute?.[rid] ?? 0;
+    const newBest = score > prevBest;
+    this.progress.bestByRoute = { ...(this.progress.bestByRoute ?? {}), [rid]: Math.max(prevBest, score) };
     this.progress.bestScore = Math.max(this.progress.bestScore, score);
+    this.hud.setBreak(null);
+    this.conductor.say('final', { dest: this.destStop }, { prio: 5, cooldown: 60 });
+    this.audio.slap(2);
     this.progress.totalMoney += Math.max(0, earnings);
     this.progress.routesCompleted++;
     saveProgress(this.progress);
@@ -330,6 +562,9 @@ export class Game {
       earnings,
       score,
       newBest,
+      arrival: this.clockText(),
+      route: activeRoute().name,
+      leftBehind: r.leftBehind,
     };
     setTimeout(() => this.menus.showComplete(summary), 900);
   }
@@ -350,6 +585,7 @@ export class Game {
     const dt = Math.min(this.clock.getDelta(), 1 / 20);
     const actions = this.input.consume();
 
+    if (this.state === 'playing' || this.state === 'complete') this.conductor.update(dt);
     if (this.state === 'playing') this.updatePlaying(dt, actions);
     else {
       if (actions.includes('pause') && this.state === 'paused') this.resume();
@@ -383,7 +619,8 @@ export class Game {
       this.bus.model.exterior.visible = true;
       this.bus.model.interior.visible = false;
       for (const w of this.bus.model.wheels) w.visible = true;
-    } else if (!this.debugCam) this.rig.update(dt, this.bus);
+    } else if (this.look) this.look.update();
+    else if (!this.debugCam) this.rig.update(dt, this.bus);
 
     this.world.update(dt, this.camera.position, this.bus.s);
     this.waterFx.update(dt);
@@ -401,8 +638,14 @@ export class Game {
     const G = CONFIG.gameplay;
     run.time += dt;
 
+    // autopilot decides before the actions run, so its door / horn presses go through the same code as a player's
+    const auto = this.autopilot.on ? this.autopilot.update(dt, bus) : null;
+    if (auto) actions = [...actions, ...this.autopilot.takeActions()];
+
     for (const a of actions) {
       if (a === 'pause') return this.pause();
+      if (a === 'autopilot') this.setAutopilot(!this.autopilot.on);
+      if (a === 'look') this.toggleLook();
       if (a === 'camera') {
         const m = this.rig.cycle(bus);
         this.hud.toast(m === 'chase' ? '🎥 Chase camera' : m === 'cabin' ? '🎥 Driver cabin' : '🎥 Cinematic', 'info');
@@ -414,11 +657,18 @@ export class Game {
           this.audio.door(bus.doorsOpen);
         }
       }
-      if (a === 'horn') this.checkHornBonus();
+      if (a === 'horn') {
+        this.checkHornBonus();
+        this.stops.hurry();
+      }
+      if (a === 'radio') this.toggleRadio();
+      if (a === 'skipBreak') this.stops.skipBreak();
+      if (a.startsWith('gear')) this.gearAction(a);
     }
 
     // physics (fixed sub-steps; events copied out after every step)
-    const di = this.input.drive(dt);
+    const human = this.input.drive(dt);
+    const di = this.autopilot.on && auto ? auto : human;
     const steps = Math.ceil(dt / (1 / 120));
     const h = dt / steps;
     this.busEvents.length = 0;
@@ -430,6 +680,7 @@ export class Game {
     for (const e of this.busEvents) {
       if (e.type === 'scrape') scraping = true;
       else if (e.type === 'wallHit') {
+        this.conductor.say('bump', {}, { cooldown: 15 });
         run.comfort -= 6 + e.impact * 2;
         run.penalties += 40;
         this.audio.crash(Math.min(1, e.impact / 6));
@@ -470,6 +721,26 @@ export class Game {
     }
 
     // stops & passengers
+    // this stretch's set piece: warnings, check post, speed breakers, market crowd
+    this.hazards.update(dt, bus);
+    for (const e of this.hazards.events) {
+      if (e.type === 'warn') this.hud.toast(e.text, 'info', 4200);
+      else if (e.type === 'ok') this.hud.toast(e.text, 'good', 2600);
+      else if (e.type === 'fine') {
+        run.penalties += e.amount;
+        this.audio.otherHorn(4);
+        this.hud.toast(e.text, 'bad', 3200);
+      } else if (e.type === 'thud') {
+        run.comfort -= 6 + 18 * e.severity;
+        this.audio.crash(0.25 + 0.4 * e.severity);
+        this.conductor.say('bump', {}, { cooldown: 10 });
+        this.hud.toast('Thud! Speed breaker: passengers flew out of their seats', 'bad', 2200);
+      } else if (e.type === 'crowd') {
+        run.comfort -= 4;
+        this.hud.toast('People on the road! Slow down and honk', 'bad', 2200);
+      }
+    }
+
     this.stops.update(dt, bus, run.comfort);
     for (const e of this.stops.events) {
       if (e.type === 'fare') {
@@ -481,11 +752,37 @@ export class Game {
         const nxt = this.path.stops[e.index + 1];
         this.audio.chime();
         if (nxt) this.hud.toast(`Next stop: ${nxt.name}`, 'info');
+        if (e.stop.break && run.lastBreakIdx !== e.index && this.stops.riders.length > 0) this.skippedMeal(e.stop.name);
+        this.conductor.say('jaam', {}, { prio: 2 });
+        this.audio.slap(2);
         this.announceLeg(e.index);
       } else if (e.type === 'missed') {
         run.comfort -= 15;
         this.hud.toast(`Missed ${e.stop.name}! Passengers are upset`, 'bad');
+        if (e.stranded > 0) this.conductor.say('missed', { place: e.stop }, { prio: 3 });
+        if (e.stop.break) this.skippedMeal(e.stop.name);
         this.announceLeg(e.index);
+      } else if (e.type === 'arrive') {
+        if (!e.stop.break && e.stop.kind !== 'end') this.conductor.say('arrive', { place: e.stop }, { prio: 3 });
+      } else if (e.type === 'boarded') {
+        this.conductor.say('boarding', {}, { cooldown: 40 });
+      } else if (e.type === 'breakStart') {
+        const info = BREAK_INFO[e.kind];
+        run.lastBreakIdx = this.stops.next;
+        this.conductor.say(e.kind === 'tea' ? 'breakTea' : e.kind === 'khana' ? 'breakKhana' : 'breakSnack', { place: e.stop }, { prio: 4 });
+        this.hud.toast(`${info.icon} ${info.ne} · ${info.en} at ${e.stop.name}`, 'info', 3500);
+      } else if (e.type === 'breakEnd') {
+        run.hunger = Math.max(0, run.hunger - BREAK_INFO[e.kind].hunger);
+        run.comfort = Math.min(100, run.comfort + 15);
+        this.conductor.say('breakEnd', {}, { prio: 4 });
+        this.audio.slap(3);
+      } else if (e.type === 'breakOver') {
+        this.conductor.say('breakOver', {}, { prio: 3 });
+      } else if (e.type === 'leftBehind') {
+        run.leftBehind += e.count;
+        run.comfort -= 20;
+        this.conductor.say('leftBehind', {}, { prio: 5 });
+        this.hud.toast(`You left ${e.count} passenger${e.count > 1 ? 's' : ''} behind at ${e.stop.name}! No fares from them`, 'bad', 3500);
       } else if (e.type === 'complete') {
         this.finishRoute();
         return;
@@ -500,6 +797,7 @@ export class Game {
     const lat = Math.abs(bus.latAccel);
     if (lat > G.lateralComfortThreshold) run.comfort -= (lat - G.lateralComfortThreshold) * 5 * cm * dt;
     if (scraping) run.comfort -= 6 * dt;
+    run.comfort -= this.hazards.roughComfort(bus) * cm * dt; // loose gravel / mud
     if (bus.doorsOpen && Math.abs(bus.speed) > 1.5) {
       run.comfort -= G.doorsOpenMovingPenalty * dt;
       if (!run.doorsWarned) {
@@ -507,12 +805,39 @@ export class Game {
         run.doorsWarned = true;
       }
     } else if (!bus.doorsOpen) run.doorsWarned = false;
-    if (decel < 1.5 && lat < 1.8 && !scraping) run.comfort += G.comfortRecoverPerSec * dt;
+    if (decel > 4.3) this.conductor.say('hardBrake', {}, { cooldown: 20 });
+    else if (lat > 3.7 && fwd) this.conductor.say('hardTurn', {}, { cooldown: 25 });
+    if (decel < 1.5 && lat < 1.8 && !scraping) run.comfort += (G.comfortRecoverPerSec + (this.radio.on ? 0.3 : 0)) * dt;
+
+    // clock: waiting at a stop passes time too; breaks jump it forward
+    if (Math.abs(bus.speed) < 0.5) run.extraMin += dt * 0.5;
+    run.extraMin += this.stops.minutesGained;
+    const now = this.clockMin;
+    const H = CONFIG.hunger;
+    run.hunger = clamp(run.hunger + (H.perHour * Math.max(0, now - run.lastClock)) / 60, 0, 100);
+    run.lastClock = now;
+    if (run.hunger > H.complainAt && !this.stops.breakInfo) this.conductor.say('hungry', {}, { cooldown: 70 });
+    if (run.hunger > H.comfortDrainAt) run.comfort -= ((run.hunger - H.comfortDrainAt) / (100 - H.comfortDrainAt)) * 0.8 * dt;
+
+    // passengers like a bit of music
+    if (!this.radio.on && fwd && run.time - run.musicAskedAt > 150 && Math.random() < dt / 60) {
+      run.musicAskedAt = run.time;
+      this.conductor.say('musicAsk');
+    }
     run.comfort = clamp(run.comfort, 0, 100);
     run.comfortSum += run.comfort * dt;
 
-    // HUD
+    // conductor calls the next place as it comes
     const st = this.stops.current;
+    if (st && this.calledApproach !== this.stops.next && st.s - bus.s < 420 && st.s - bus.s > 60) {
+      this.calledApproach = this.stops.next;
+      if (st.kind === 'end') this.conductor.say('final', { dest: st }, { prio: 3, cooldown: 60 });
+      else this.conductor.say('approach', { place: st }, { prio: 3 });
+    }
+    this.radio.update(dt, this.rig.mode === 'cabin', this.conductor.busy);
+    this.updateBreakHud();
+
+    // HUD
     this.hud.update(dt, {
       kmh: bus.kmh,
       money: this.money,
@@ -527,9 +852,17 @@ export class Game {
       stopFractions: [],
       stopsDone: this.stops.next - 1,
       doorsOpen: bus.doorsOpen,
+      gear: bus.gearLabel,
+      autoGear: bus.autoGear,
+      rpm: bus.rpm,
+      clock: this.clockText(now),
+      hunger: run.hunger,
     });
+    if (this.autopilot.on) this.hud.setAutopilot(this.autopilot.status);
     const pr = this.stops.promptText(bus, this.mobile);
-    if (pr) this.hud.prompt(pr.text, pr.ok);
+    // on phones the break panel already says it; only keep warnings
+    if (pr && this.mobile && pr.ok && this.stops.breakInfo) this.hud.prompt(null);
+    else if (pr) this.hud.prompt(pr.text, pr.ok);
     else if (bus.doorsOpen && Math.abs(bus.speed) > 1) this.hud.prompt(`Doors open! Close them (${this.mobile ? '🚪' : 'E'})`);
     else this.hud.prompt(null);
 
@@ -539,13 +872,89 @@ export class Game {
     this.audio.update({
       speed: bus.speed,
       throttle: di.throttle,
+      rpm: bus.rpm,
       brake: di.brake,
-      horn: this.input.hornHeld,
+      horn: this.input.hornHeld || (this.autopilot.on && this.autopilot.hornHeld),
       waterProximity: clamp(wp, 0, 1),
       forest: this.path.forestMask[bus.idx],
       scraping,
       dt,
     });
+  }
+
+  /** Gearbox keys / buttons. Shifting by hand switches an automatic box to manual. */
+  private gearAction(a: string) {
+    const bus = this.bus;
+    if (a === 'gearMode') {
+      this.setTransmission(bus.autoGear ? 'manual' : 'auto');
+      return;
+    }
+    if (bus.autoGear) this.setTransmission('manual');
+    let err: string | null = null;
+    if (a === 'gearUp') err = bus.shiftBy(1);
+    else if (a === 'gearDown') err = bus.shiftBy(-1);
+    else if (a === 'gearR') err = bus.shiftTo(-1);
+    else if (a === 'gearN') err = bus.shiftTo(0);
+    else err = bus.shiftTo(parseInt(a.slice(4), 10));
+    if (err) {
+      this.hud.toast(`⚙ ${err}`, 'bad', 1600);
+      this.audio.grind();
+    }
+  }
+
+  private setTransmission(t: 'auto' | 'manual') {
+    this.settings.transmission = t;
+    saveSettings(this.settings);
+    this.bus.autoGear = t === 'auto';
+    this.touch.setManual(t === 'manual');
+    this.hud.toast(t === 'auto' ? '⚙ Automatic gears' : `⚙ Manual gears (${this.mobile ? '▲ ▼' : 'X up · Z down'})`, 'info', 2000);
+  }
+
+  private toggleRadio() {
+    const label = this.radio.cycle();
+    this.hud.setRadio(label);
+    this.hud.toast(label ? `📻 ${label}` : '📻 Radio off', 'info', 1600);
+    if (label && this.run.time - this.run.musicAskedAt < 25) {
+      this.conductor.say('musicLike', {}, { prio: 2 });
+      this.run.comfort = Math.min(100, this.run.comfort + 6);
+      this.run.musicAskedAt = -1e9;
+    }
+    if (label && Radio.trackCount === 0 && !this.radioHintShown) {
+      this.radioHintShown = true;
+      this.hud.toast('Add your own songs: put MP3s in src/assets/music/ and restart', 'info', 4500);
+    }
+  }
+
+  /** Drove past (or straight through) a hotel stop without a break. */
+  private skippedMeal(place: string) {
+    this.run.comfort -= CONFIG.hunger.skippedMealPenalty;
+    this.run.hunger = Math.min(100, this.run.hunger + 10);
+    this.hud.toast(`No tea break at ${place}! Passengers are hungry and grumpy`, 'bad', 3000);
+    this.conductor.say('hungry', {}, { prio: 2 });
+  }
+
+  private updateBreakHud() {
+    const bi = this.stops.breakInfo;
+    const st = this.stops.current;
+    if (!bi || !st) {
+      this.hud.setBreak(null);
+      return;
+    }
+    const info = BREAK_INFO[bi.kind];
+    const minsLeft = Math.ceil((info.minutes * bi.secsLeft) / CONFIG.breaks.restSec);
+    const status =
+      bi.phase === 'out' ? 'Everyone getting off…' : bi.phase === 'rest' ? `${minsLeft} min left · ${this.clockText()}` : `Getting back on ${bi.back}/${bi.off}`;
+    this.hud.setBreak(
+      {
+        icon: info.icon,
+        title: `${info.ne} · ${info.en}`,
+        place: st.hotel ? `${st.name} · ${st.hotel[1]}` : st.name,
+        status,
+        frac: bi.phase === 'rest' ? bi.frac : bi.phase === 'return' ? bi.back / Math.max(1, bi.off) : 0,
+        canSkip: bi.phase !== 'return',
+      },
+      this.mobile ? '⏩ Call back' : '⏩ Call them back (F)',
+    );
   }
 
   /** Tell the driver what the next stretch of road is like. */

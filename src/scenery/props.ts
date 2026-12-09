@@ -248,7 +248,7 @@ export function decorateProps(path: RoadPath, chunk: Chunk) {
   for (let km = 0; km * 1000 < L; km++) {
     const ms = km * 1000 + 40;
     if (ms < s0 || ms >= s1) continue;
-    const remain = Math.max(0, Math.round((dest.s - ms) / 1000));
+    const remain = Math.max(0, Math.round(dest.km - path.realKmAt(ms)));
     const i = path.idx(ms);
     const hw = path.width[i] * 0.5;
     const d = hw + 0.35;
