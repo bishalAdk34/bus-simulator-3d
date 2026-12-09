@@ -1,0 +1,81 @@
+import type { Quality } from './config';
+import type { BusId } from '../bus/busTypes';
+import type { MapId } from './maps';
+
+/** Persistent settings + progress, stored in localStorage (always wrapped in try/catch). */
+export interface Settings {
+  quality: Quality;
+  steering: 'buttons' | 'wheel';
+  timeOfDay: 'day' | 'evening';
+  volume: number;
+  showFps: boolean;
+  bus: BusId;
+  map: MapId;
+}
+
+export interface Progress {
+  bestScore: number;
+  totalMoney: number;
+  routesCompleted: number;
+}
+
+const SETTINGS_KEY = 'pahadi-bus.settings.v1';
+const PROGRESS_KEY = 'pahadi-bus.progress.v1';
+
+export function isMobile(): boolean {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has('touch')) return q.get('touch') !== '0'; // ?touch=1 forces touch UI, ?touch=0 forces desktop
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    return (coarse && touch) || ua;
+  } catch {
+    return false;
+  }
+}
+
+function read<T>(key: string): Partial<T> | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Partial<T>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function write(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable (private mode etc.) — ignore */
+  }
+}
+
+export function loadSettings(): Settings {
+  const mobile = isMobile();
+  const def: Settings = {
+    quality: mobile ? 'low' : 'high',
+    steering: 'buttons',
+    timeOfDay: 'day',
+    volume: 0.8,
+    showFps: import.meta.env.DEV,
+    bus: 'pahadi',
+    map: 'hills',
+  };
+  const s = read<Settings>(SETTINGS_KEY);
+  return { ...def, ...(s ?? {}) };
+}
+
+export function saveSettings(s: Settings) {
+  write(SETTINGS_KEY, s);
+}
+
+export function loadProgress(): Progress {
+  const def: Progress = { bestScore: 0, totalMoney: 0, routesCompleted: 0 };
+  return { ...def, ...(read<Progress>(PROGRESS_KEY) ?? {}) };
+}
+
+export function saveProgress(p: Progress) {
+  write(PROGRESS_KEY, p);
+}

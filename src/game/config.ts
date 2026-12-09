@@ -1,0 +1,103 @@
+/**
+ * ALL tunable values live here. Tweak freely — the game reads these at startup
+ * (and the bus/traffic read them every frame, so hot-reload picks up changes).
+ */
+export const CONFIG = {
+  seed: 1857, // world seed: change for a different road
+
+  road: {
+    length: 5000, // playable route length (m)
+    margin: 500, // extra road generated before start / after finish (scenery only)
+    sampleStep: 1, // spline sample spacing (m)
+    width: 7.0, // normal two-lane width (m)
+    narrowWidth: 5.4, // narrow sections
+    narrowChance: 0.22, // fraction of the route that is narrow
+    minRadius: 22, // tightest bend radius (m)
+    maxHeadingDeg: 72, // max swing of heading from the main valley direction
+    hairpinChance: 0.18, // chance a bend is a near-hairpin
+    maxGrade: 0.1, // 10% steepest climbs/descents
+    chunkLength: 100, // world chunk size along road (m)
+  },
+
+  bus: {
+    mass: 11000, // kg (only used for feel ratios)
+    length: 10.5,
+    width: 2.5,
+    height: 3.2,
+    wheelBase: 5.6,
+    wheelRadius: 0.52,
+    maxSpeed: 19, // m/s on flat (~68 km/h)
+    maxReverse: 4,
+    engineAccel: 1.75, // m/s² at standstill with full throttle
+    brakeDecel: 5.2, // m/s² service brake
+    handbrakeDecel: 6.5,
+    rollingResist: 0.12, // m/s² constant drag
+    airDrag: 0.0016, // * v²
+    gravity: 9.81,
+    maxSteerDeg: 36, // at standstill
+    steerSpeedFalloff: 0.035, // steering angle shrinks with speed
+    steerRate: 1.6, // rad/s how fast the wheel turns (heavy steering)
+    steerReturn: 2.4, // rad/s self-centering
+    maxLateralAccel: 4.2, // m/s² before understeer kicks in
+    bodyRollFactor: 0.022, // rad per m/s² lateral
+    bodyPitchFactor: 0.012,
+    hillScrapeDamage: 4, // per second while scraping hill
+    collisionDamage: 18,
+    scrapeMoneyPerSec: 15,
+  },
+
+  camera: {
+    chaseDistance: 15,
+    chaseHeight: 5.5,
+    chaseLookAhead: 6,
+    chaseStiffness: 4.0,
+    fov: 62,
+    cabinFov: 70,
+  },
+
+  traffic: {
+    density: 1.0, // multiplier: 0 = no traffic, 2 = busy
+    baseCount: 7, // vehicles alive around the bus at density 1
+    spawnAhead: [220, 650] as [number, number],
+    despawnBehind: 120,
+    truckSpeed: 9,
+    jeepSpeed: 13,
+    bikeSpeed: 14,
+    maxLateralAccel: 2.4,
+    collisionPenalty: 300, // rupees
+  },
+
+  gameplay: {
+    stopZoneLength: 16, // m
+    stopMaxSpeed: 1.2, // m/s to count as stopped
+    farePerKm: 40, // rupees per km travelled
+    baseFare: 25,
+    maxTipFraction: 0.35, // tip at 100% comfort
+    hornBonus: 10,
+    hornWindow: [15, 70] as [number, number], // m before a blind corner
+    capacity: 40,
+    startPassengers: 12,
+    hillScrapePenalty: 0, // per second (money) — health handles it
+    edgeFallPenalty: 2000,
+    comfortRecoverPerSec: 1.2,
+    brakeComfortThreshold: 2.6, // m/s² decel before comfort drops
+    lateralComfortThreshold: 2.4, // m/s²
+    doorsOpenMovingPenalty: 8, // comfort / s when driving with doors open
+  },
+
+  graphics: {
+    // Per-quality presets (selected in settings, Low auto-picked on mobile)
+    low: { pixelRatio: 1.0, shadows: false, shadowMapSize: 0, drawDistance: 420, treeDensity: 0.45, fogFar: 650 },
+    medium: { pixelRatio: 1.5, shadows: true, shadowMapSize: 1024, drawDistance: 650, treeDensity: 0.75, fogFar: 950 },
+    high: { pixelRatio: 2.0, shadows: true, shadowMapSize: 2048, drawDistance: 950, treeDensity: 1.0, fogFar: 1300 },
+    mobilePixelRatioCap: 1.5,
+  },
+
+  audio: {
+    master: 0.8,
+    engine: 0.45,
+    ambient: 0.5,
+  },
+};
+
+export type Quality = 'low' | 'medium' | 'high';
