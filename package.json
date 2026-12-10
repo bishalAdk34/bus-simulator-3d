@@ -8,13 +8,15 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "voices": "python scripts/gen-voices.py"
+    "voices": "python scripts/gen-voices.py",
+    "record:lakeside": "node scripts/record-lakeside.mjs"
   },
   "dependencies": {
     "three": "0.187.0"
   },
   "devDependencies": {
     "@types/three": "0.187.0",
+    "playwright": "^1.65.2",
     "typescript": "~5.9.3",
     "vite": "^7.1.0"
   }

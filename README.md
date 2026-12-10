@@ -1,4 +1,4 @@
-# Pahadi Bus — पहाडी बस
+# Bus Simulator 3D — पहाडी बाटोको यात्रा
 
 A 3D bus driving game on Nepal's mountain roads. Vite + TypeScript + Three.js, no game engine, no asset files (every model, texture and sound is generated in code).
 

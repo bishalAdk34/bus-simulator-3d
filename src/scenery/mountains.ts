@@ -19,6 +19,25 @@ export interface HeroPeak {
   fishtail?: boolean;
 }
 
+export interface PeakSet {
+  count: number;
+  heightMul: number;
+  radius: number;
+  snow: number;
+  heroes: HeroPeak[];
+}
+
+/** Options for a scene that is not a route (the Pokhara Lakeside title scene). */
+export interface MountainOpts {
+  peaks?: PeakSet; // own peak layout instead of the active map's
+  farB?: string; // foothill colour
+  spread?: [number, number]; // arc (degrees) the regular range spreads over
+  foothills?: boolean;
+  detail?: number; // mesh resolution multiplier: 0.5 = low-end devices, 1 = full
+  fill?: number; // sky fill on the peaks
+  rugged?: number; // 0 = road backdrop, 1 = jagged close-up range
+}
+
 interface Parts {
   pos: number[];
   nrm: number[];
@@ -56,16 +75,24 @@ export class Mountains {
   private mat = skyFilled(new THREE.MeshLambertMaterial({ vertexColors: true, fog: false }), 0.3);
   private hillMat = skyFilled(new THREE.MeshLambertMaterial({ vertexColors: true, fog: false }), 0.3);
 
-  /** `detail` 0.5 = low-end devices, 1 = full */
-  constructor(seed: number, private detail = 1) {
+  private detail = 1;
+  private rugged = 0;
+
+  /** Pass a number for just `detail` (0.5 = low-end devices, 1 = full), or full options. */
+  constructor(seed: number, optsOrDetail: number | MountainOpts = {}) {
+    const opts: MountainOpts = typeof optsOrDetail === 'number' ? { detail: optsOrDetail } : optsOrDetail;
+    this.detail = opts.detail ?? 1;
+    this.rugged = opts.rugged ?? 0;
+    if (opts.fill !== undefined) this.mat = skyFilled(new THREE.MeshLambertMaterial({ vertexColors: true, fog: false }), opts.fill);
     const rng = new Rng(seed + 99);
     const M = activeMap();
-    const P = M.peaks;
+    const P = opts.peaks ?? M.peaks;
+    const [from, to] = opts.spread ?? [-200, 45];
     const parts: Parts = { pos: [], nrm: [], col: [], haze: [], idx: [] };
     const baseY = -720;
     // regular range
     for (let k = 0; k < P.count; k++) {
-      const ang = THREE.MathUtils.degToRad(-200 + (k / (P.count - 1)) * 245 + rng.range(-3, 3));
+      const ang = THREE.MathUtils.degToRad(from + (k / (P.count - 1)) * (to - from) + rng.range(-3, 3));
       const r = rng.range(P.radius - 500, P.radius + 700);
       const h = rng.range(1150, 1850) * P.heightMul;
       this.massif(parts, rng, Math.cos(ang) * r, baseY, Math.sin(ang) * r, h, h * rng.range(1.0, 1.4), P.snow, false);
@@ -77,16 +104,18 @@ export class Mountains {
     }
     this.group.add(this.finish(parts, this.mat));
 
-    // foothill ridges: a full ring of humps that hide the mountain bases
-    const hills: Parts = { pos: [], nrm: [], col: [], haze: [], idx: [] };
-    const hc = new THREE.Color(M.palette.farB).multiplyScalar(0.85);
-    for (let k = 0; k < 46; k++) {
-      const ang = (k / 46) * Math.PI * 2 + rng.range(-0.04, 0.04);
-      const r = rng.range(2500, 3100);
-      const h = rng.range(330, 700);
-      this.hump(hills, rng, h * 2.0, h, Math.cos(ang) * r, -420, Math.sin(ang) * r, hc);
+    if (opts.foothills !== false) {
+      // foothill ridges: a full ring of humps that hide the mountain bases
+      const hills: Parts = { pos: [], nrm: [], col: [], haze: [], idx: [] };
+      const hc = new THREE.Color(opts.farB ?? M.palette.farB).multiplyScalar(0.85);
+      for (let k = 0; k < 46; k++) {
+        const ang = (k / 46) * Math.PI * 2 + rng.range(-0.04, 0.04);
+        const r = rng.range(2500, 3100);
+        const h = rng.range(330, 700);
+        this.hump(hills, rng, h * 2.0, h, Math.cos(ang) * r, -420, Math.sin(ang) * r, hc);
+      }
+      this.group.add(this.finish(hills, this.hillMat));
     }
-    this.group.add(this.finish(hills, this.hillMat));
     this.group.renderOrder = -5;
     this.group.traverse((o) => (o.frustumCulled = false));
   }
@@ -121,10 +150,10 @@ export class Mountains {
           amp *= 0.5;
           fq *= 2.1;
         }
-        const r = radius * Math.pow(t, 0.85) * (ridge + rn * 0.55 - 0.12);
+        const r = radius * Math.pow(t, 0.85) * (ridge + rn * (0.55 + this.rugged * 0.25) - 0.12);
         // concave flanks, a jagged summit block
         let y = baseY + height * (1 - Math.pow(t, 1.15));
-        y += (noise2(th * 6 + seed, t * 9) * 0.5 + noise2(th * 15 + seed, t * 21) * 0.25) * height * 0.05 * Math.min(1, t * 3);
+        y += (noise2(th * 6 + seed, t * 9) * 0.5 + noise2(th * 15 + seed, t * 21) * 0.25) * height * 0.05 * Math.min(1, t * 3) * (1 + this.rugged * 1.5);
         pos.push(x + Math.cos(th) * r + lean * (1 - t), y, z + Math.sin(th) * r);
         hf.push((y - baseY) / height);
       }
