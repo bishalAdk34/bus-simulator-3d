@@ -27,8 +27,47 @@ const FAR_D = [-950, -760, -600, -480, -400, -340, -300, -275, -258, -245, -233,
 const NEAR_ROW_STEP = 2;
 const FAR_ROW_STEP = 8;
 
-/** Nominal cross-section profile relative to road sample i (any distance). */
+/** Nominal cross-section profile relative to road sample i (any distance), with chowk lanes cut in. */
 export function profile(path: RoadPath, i: number, d: number): number {
+  let h = profileRaw(path, i, d);
+  // road works: the crew has cut a flat bench into the hillside for the excavator and materials
+  if (d > 0 && d < path.width[i] * 0.5 + 16) {
+    const sp = path.pieceAt(path.sOf(i), 24);
+    if (sp && sp.kind === 'roadworks') {
+      const hw = path.width[i] * 0.5;
+      const e = d - hw;
+      const sIn = Math.max(sp.s0 - 12 - path.sOf(i), path.sOf(i) - sp.s1 - 12, 0); // metres outside the span (blends out by 22 m)
+      const w = (1 - smoothstep(0, 10, sIn)) * (1 - smoothstep(9, 15, e));
+      if (w > 0 && e > 0) h = lerp(h, path.py[i] - 0.06, w);
+    }
+  }
+  const ck = path.chowkNear(i);
+  if (!ck || (ck.side !== 0 && Math.sign(d) !== ck.side)) return h;
+  const hw = path.width[i] * 0.5;
+  const e = Math.abs(d) - hw;
+  if (e <= 0) return h;
+  const lane = laneHeight(path, ck, e);
+  // flat lane bed, banks blending into the natural ground; the lane fades out past its end
+  const ds = Math.abs(path.sOf(i) - ck.s);
+  // the lane ends in a hamlet yard: wider flat ground near the end, carried past it for the end house
+  const half = ck.laneW / 2 + HAMLET_HALF * smoothstep(ck.len - 16, ck.len - 8, e);
+  const w = (1 - smoothstep(half + 0.4, half + 6, ds)) * (1 - smoothstep(ck.len + HAMLET_DEPTH, ck.len + HAMLET_DEPTH + 10, e));
+  return w > 0 ? lerp(h, lane, w) : h;
+}
+
+/** Extra flat half-width (m) of the hamlet yard at a chowk lane's end, and how far past the end it reaches. */
+export const HAMLET_HALF = 9;
+export const HAMLET_DEPTH = 14;
+
+/** Height of a chowk lane bed at e metres from the road edge. */
+export function laneHeight(path: RoadPath, ck: { s: number; grade: number; len: number }, e: number): number {
+  const y0 = path.heightAt(ck.s);
+  // level for the first few metres (the junction apron), then the lane's grade
+  const run = Math.max(0, Math.min(e, ck.len) - 4); // level yard from the lane end on
+  return y0 - 0.04 + ck.grade * run;
+}
+
+function profileRaw(path: RoadPath, i: number, d: number): number {
   const y0 = path.py[i];
   const hw = path.width[i] * 0.5;
   const v = path.villageMask[i];

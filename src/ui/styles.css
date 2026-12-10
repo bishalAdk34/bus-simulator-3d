@@ -132,25 +132,21 @@ button {
 }
 #route {
   position: relative;
-  height: 8px;
-  margin-top: 8px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.15);
+  height: 30px;
+  margin-top: 6px;
 }
-#route .fill {
+#route svg {
   position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  border-radius: 4px;
-  background: linear-gradient(90deg, var(--saffron), var(--marigold));
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
 #route .dot {
   position: absolute;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
   border-radius: 50%;
   background: #fff;
   border: 2px solid #2a2438;
@@ -160,10 +156,11 @@ button {
 }
 #route .busmark {
   position: absolute;
-  top: -9px;
   font-size: 15px;
-  margin-left: -9px;
+  margin: -17px 0 0 -9px;
   filter: drop-shadow(0 1px 1px #000);
+  pointer-events: none;
+  transition: top 0.25s linear;
 }
 #hud-right {
   position: absolute;
@@ -271,24 +268,220 @@ button {
 #gearbox.manual #h-gear {
   color: var(--marigold);
 }
-#keys-hint {
+/* round glossy engine button, right side under the top-right icons */
+#h-key {
+  position: absolute;
+  right: calc(12px + var(--safe-r));
+  top: calc(68px + var(--safe-t));
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.92);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  background: radial-gradient(circle at 50% 30%, #7fd35a 0%, #4f9e2e 55%, #3a7d1f 100%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), inset 0 -4px 8px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  transition: transform 0.1s;
+}
+/* glass highlight on the top half */
+#h-key::before {
+  content: '';
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 5%;
+  height: 42%;
+  border-radius: 50% 50% 45% 45%;
+  background: linear-gradient(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.05));
+  pointer-events: none;
+}
+#h-key .k-ico {
+  width: 30px;
+  height: 30px;
+}
+#h-key:hover {
+  transform: scale(1.05);
+}
+#h-key:active {
+  transform: scale(0.93);
+}
+/* pulsing glow while off: opacity-only animation on its own layer (no per-frame repaint) */
+#h-key::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  box-shadow: 0 0 18px 4px rgba(110, 220, 80, 0.85);
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
+}
+#h-key.off::after {
+  animation: key-pulse 1s ease-in-out infinite alternate;
+}
+#h-key.cranking {
+  background: radial-gradient(circle at 50% 30%, #ffd866 0%, #e0a52a 55%, #b37a12 100%);
+}
+#h-key.on {
+  background: radial-gradient(circle at 50% 30%, #f06a6a 0%, #c62f2f 55%, #8f1d1d 100%);
+}
+@keyframes key-pulse {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+body.mobile #h-key {
+  display: none;
+}
+/* desktop: make room for the engine button */
+body:not(.mobile) #radio-chip {
+  right: calc(100px + var(--safe-r));
+}
+body:not(.mobile) #break {
+  top: calc(156px + var(--safe-t));
+}
+/* context controls: only what matters right now */
+#ctx-keys {
   position: absolute;
   left: calc(50% + 95px);
   bottom: calc(22px + var(--safe-b));
-  padding: 8px 12px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--ink-dim);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 6px;
 }
-#keys-hint b {
-  color: var(--ink);
+#ctx-keys .ck {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px 6px 7px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+  animation: ck-in 0.25s ease-out;
+}
+#ctx-keys .ck span {
+  margin-left: 4px;
+}
+#hud kbd {
   display: inline-block;
-  min-width: 18px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.12);
+  min-width: 26px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #fff;
+  color: #1a1a22;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.35;
   text-align: center;
-  margin-right: 2px;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
+}
+@keyframes ck-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+#h-help {
+  position: absolute;
+  right: calc(12px + var(--safe-r));
+  bottom: calc(22px + var(--safe-b));
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+  pointer-events: auto;
+}
+#h-help b {
+  display: inline-block;
+  width: 20px;
+  border-radius: 5px;
+  background: #fff;
+  color: #1a1a22;
+  margin-right: 4px;
+}
+#h-help.on {
+  border-color: var(--marigold);
+}
+#controls {
+  position: absolute;
+  right: calc(12px + var(--safe-r));
+  bottom: calc(66px + var(--safe-b));
+  width: min(560px, 92vw);
+  padding: 14px 18px;
+  color: #fff;
+  pointer-events: auto;
+  background: rgba(16, 16, 24, 0.88);
+}
+#controls .c-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 17px;
+  font-weight: 800;
+  margin-bottom: 8px;
+}
+#controls .c-head button {
+  background: none;
+  border: 0;
+  color: #fff;
+  font-size: 18px;
+  cursor: pointer;
+}
+#controls .c-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 22px;
+}
+#controls h4 {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--marigold);
+}
+#controls p {
+  margin: 5px 0;
+  font-size: 14px;
+}
+#controls p kbd {
+  margin-right: 3px;
+}
+#controls small {
+  color: #cfd0d8;
+}
+#controls .c-foot {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #cfd0d8;
+}
+body.mobile #ctx-keys,
+body.mobile #h-help,
+body.mobile #controls {
+  display: none;
 }
 
 #toasts {
@@ -458,6 +651,10 @@ button {
   left: calc(30px + var(--safe-l));
   bottom: calc(230px + var(--safe-b));
 }
+#t-key {
+  left: calc(100px + var(--safe-l));
+  bottom: calc(230px + var(--safe-b));
+}
 #touch .tc.gear {
   right: calc(240px + var(--safe-r));
   width: 58px;
@@ -491,9 +688,6 @@ body.mobile #comfort .row {
 body.mobile #comfort .face {
   font-size: 16px;
 }
-body.mobile #keys-hint {
-  display: none;
-}
 body.mobile #gearbox {
   left: 50%;
   transform: translateX(-50%);
@@ -515,6 +709,9 @@ body.mobile .stat {
 body.mobile #hud-top {
   width: min(360px, 40vw);
   padding: 6px 10px 8px;
+}
+body.mobile #route {
+  height: 22px;
 }
 body.mobile #next-stop {
   font-size: 13px;
@@ -550,6 +747,9 @@ body.mobile #prompt {
     bottom: calc(166px + var(--safe-b));
   }
   #t-doors {
+    bottom: calc(136px + var(--safe-b));
+  }
+  #t-key {
     bottom: calc(136px + var(--safe-b));
   }
   #touch .tc.gear {
@@ -644,6 +844,62 @@ body.mobile #prompt {
 }
 .btn:hover {
   background: rgba(255, 255, 255, 0.14);
+}
+.btn.small {
+  padding: 6px 12px;
+  font-size: 14px;
+  min-height: 36px;
+  border-radius: 10px;
+}
+.songs #s-song-list {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  max-height: 170px;
+  overflow-y: auto;
+  display: grid;
+  gap: 4px;
+}
+.songs #s-song-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 8px;
+  padding: 3px 4px 3px 10px;
+}
+.songs #s-song-list li.empty {
+  color: var(--ink-dim);
+  font-size: 13px;
+  padding: 8px 10px;
+}
+.songs .song-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.songs-note {
+  color: var(--ink-dim);
+  font-size: 12.5px;
+  margin: 2px 0 10px;
+}
+.songs-note.bad {
+  color: #ff8a7a;
+}
+.drop-songs {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 8, 16, 0.6);
+  border: 4px dashed var(--saffron);
+  font-size: 26px;
+  font-weight: 800;
+  pointer-events: none;
 }
 .btn.primary {
   background: linear-gradient(180deg, #ffb02e, #f07f12);

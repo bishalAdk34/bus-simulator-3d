@@ -1,9 +1,13 @@
 Recorded conductor voice (optional)
 ===================================
 
-By default the conductor speaks with the browser's text-to-speech (Nepali voice if
-your device has one, otherwise Hindi) and always shows subtitles. To use real
-recordings instead, drop clips here (.mp3, .ogg, .m4a or .wav) and restart `npm run dev`.
+By default every line plays a pre-made clip in tts/ (real Nepali neural voices,
+made by `npm run voices` from the lines in src/game/conductor.ts; re-run it after
+editing lines, add --force to remake all). Only if a clip is missing does the
+browser's text-to-speech step in. Subtitles always show.
+
+Your own recordings beat both: drop clips here (.mp3, .ogg, .m4a or .wav) and
+restart `npm run dev`. Real khalasi / passenger voices are the most authentic.
 
 Lines without a place name: <line>.mp3
   jaam.mp3          "Jaam jaam! Hunchha, jaam!"   (bus pulls away)

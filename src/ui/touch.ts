@@ -33,6 +33,7 @@ export class TouchControls {
       <div class="tc" id="t-hb">HANDBRAKE</div>
       <div class="tc small" id="t-horn">📯</div>
       <div class="tc small" id="t-doors">🚪</div>
+      <div class="tc small" id="t-key">🔑</div>
       <div class="tc gear" id="t-gup">▲</div>
       <div class="tc gear" id="t-gdn">▼</div>
     `;
@@ -59,6 +60,7 @@ export class TouchControls {
       if (on) input.fire('horn');
     });
     this.hold('t-doors', (on) => on && input.fire('doors'));
+    this.hold('t-key', (on) => on && input.fire('ignition'));
     this.hold('t-gup', (on) => on && input.fire('gearUp'));
     this.hold('t-gdn', (on) => on && input.fire('gearDown'));
     this.setupWheel();

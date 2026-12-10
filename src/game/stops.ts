@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from './config';
 import type { RoadPath, StopInfo } from '../road/RoadPath';
 import type { Bus } from '../bus/Bus';
-import { Person } from './people';
+import { Person, randomLook, type PersonLook } from './people';
 import { Rng } from '../utils/rng';
 import { nearHeight } from '../scenery/terrain';
 import { BREAK_INFO, type BreakKind } from './routes';
@@ -21,6 +21,7 @@ export interface Rider {
   dest: number; // stop index
   boardKm: number; // real km where they got on (fares use real distance)
   type: PaxType;
+  look?: PersonLook; // the same villager who got on (seated in the cabin, walks off later)
 }
 
 /** Someone waving the bus down between stops. */
@@ -84,6 +85,8 @@ export class StopManager {
   private flaggers: Flagger[] = [];
   /** waiting passengers a rival micro took, per stop index */
   private stolen = new Map<number, number>();
+  /** people walking inside the bus (to / from a seat) and how to finish them off at once */
+  private inside = new Map<Person, () => void>();
 
   constructor(private path: RoadPath, scene: THREE.Scene) {
     scene.add(this.group);
@@ -92,6 +95,7 @@ export class StopManager {
   }
 
   private clearPeople() {
+    this.finishInside();
     for (const p of [...this.waiting, ...this.walkers]) this.group.remove(p.group);
     for (const p of this.brk?.walkers ?? []) this.group.remove(p.group);
     for (const f of this.flaggers) for (const p of f.people) this.group.remove(p.group);
@@ -115,7 +119,8 @@ export class StopManager {
     this.lastServedS = this.path.stops[0].s + 10;
     const n = this.path.stops.length;
     for (let k = 0; k < CONFIG.gameplay.startPassengers; k++) {
-      this.riders.push({ dest: 1 + Math.floor(this.rng.next() * (n - 1)), boardKm: this.path.stops[0].km, type: this.rollPax() });
+      const type = this.rollPax();
+      this.riders.push({ dest: 1 + Math.floor(this.rng.next() * (n - 1)), boardKm: this.path.stops[0].km, type, look: randomLook(this.rng, type) });
     }
     this.stolen.clear();
     this.makeFlaggers();
@@ -147,6 +152,21 @@ export class StopManager {
     let sum = 0;
     for (const r of this.riders) sum += PAX[r.type].comfortMul;
     return (sum / this.riders.length) * (1 + 0.012 * this.overloaded);
+  }
+
+  /**
+   * People are still getting on or off here (the khalasi stays down on the road
+   * waving them in): the door exchange, a roadside pickup, a meal break, or
+   * someone still walking the aisle.
+   */
+  get busyAtDoor(): boolean {
+    return !!this.exchange?.active || !!this.brk || this.inside.size > 0 || this.flaggers.some((f) => f.state === 'boarding');
+  }
+
+  /** Riders off the bus right now (tea / khana break): their seats sit empty. */
+  get offBoard(): number {
+    const b = this.brk;
+    return b ? Math.max(0, Math.ceil(b.off - b.back - 1e-6)) : 0;
   }
 
   /** Counts of each kind of rider aboard (for the HUD tooltip). */
@@ -197,13 +217,15 @@ export class StopManager {
       if (f.state === 'idle' && f.s - bus.s < 320 && f.s - bus.s > 60) {
         f.state = 'shown';
         for (let q = 0; q < f.count; q++) {
-          const p = new Person(this.rng);
+          const pax = this.rollPax();
+          const p = new Person(this.rng, randomLook(this.rng, pax));
           const i = this.path.idx(f.s + q * 1.2);
           const hw = this.path.width[i] * 0.5;
           const y = nearHeight(this.path, i, -(hw + 0.8), out);
           p.group.position.set(out.x, y, out.z);
           p.group.rotation.y = Math.atan2(this.path.tz[i], -this.path.tx[i]) + Math.PI * 0.5; // facing the road
-          p.userData.pax = this.rollPax();
+          p.userData.pax = pax;
+          p.wave = q === 0; // one of them flags the bus down
           this.group.add(p.group);
           f.people.push(p);
         }
@@ -225,19 +247,25 @@ export class StopManager {
       let got = 0;
       let arrived = 0;
       for (const p of boarding) {
-        p.walkTo(this.doorWorld(bus, 0.25), () => {
-          this.group.remove(p.group);
-          this.walkers = this.walkers.filter((w) => w !== p);
-          if (bus.doorsOpen) {
-            const n = this.path.stops.length;
-            this.riders.push({ dest: Math.min(n - 1, this.next + Math.floor(this.rng.next() * (n - this.next))), boardKm: this.path.realKmAt(f.s), type: (p.userData.pax as PaxType) ?? 'regular' });
-            got++;
-            this.events.push({ type: 'boarded', pax: p.userData.pax as PaxType });
-          }
+        const counted = () => {
           if (++arrived === boarding.length) {
             this.events.push({ type: 'flagPickup', count: got });
             f.state = 'done';
           }
+        };
+        p.wave = false;
+        p.walkTo(this.doorWorld(bus, 0.25), () => {
+          if (!bus.doorsOpen || Math.abs(bus.speed) > 0.6) {
+            this.giveUp(p);
+            counted();
+            return;
+          }
+          const n = this.path.stops.length;
+          this.climbIn(p, bus, () => {});
+          this.riders.push({ dest: Math.min(n - 1, this.next + Math.floor(this.rng.next() * (n - this.next))), boardKm: this.path.realKmAt(f.s), type: (p.userData.pax as PaxType) ?? 'regular', look: p.look });
+          got++;
+          this.events.push({ type: 'boarded', pax: p.userData.pax as PaxType });
+          counted();
         });
         this.walkers.push(p);
       }
@@ -245,6 +273,59 @@ export class StopManager {
       if (boarding.length === 0) f.state = 'done';
     }
     void dt;
+  }
+
+  /** Walk a list of points one after the other. */
+  private walkPath(p: Person, pts: THREE.Vector3[], done: () => void, k = 0) {
+    if (k >= pts.length) return done();
+    p.walkTo(pts[k], () => this.walkPath(p, pts, done, k + 1));
+  }
+
+  /** The bus is moving (or the run reset): everyone still walking inside is seated / gone at once. */
+  private finishInside() {
+    for (const f of [...this.inside.values()]) f();
+    this.inside.clear();
+  }
+
+  /**
+   * Someone reached the open door: they get on, climb the steps and walk down
+   * the aisle to the seat the cabin books for them. Returns false if there is no room.
+   */
+  private climbIn(p: Person, bus: Bus, onSeated: () => void): void {
+    const crowd = bus.model.saloon.crowd;
+    const path = crowd.boardPath(p.look);
+    const finish = () => {
+      if (!this.inside.delete(p)) return;
+      this.group.remove(p.group);
+      this.walkers = this.walkers.filter((w) => w !== p);
+      crowd.arrive(p.look);
+      onSeated();
+    };
+    if (!path) {
+      // nowhere to stand inside: round to the back and up the ladder to the roof
+      const m = bus.model;
+      const D = m.dims;
+      const local = [
+        new THREE.Vector3(-D.L / 2 - 0.35, 0, -D.W / 2 - 0.4),
+        new THREE.Vector3(-D.L / 2 - 0.3, 0, 0.55),
+        new THREE.Vector3(-D.L / 2 - 0.22, D.roofY + 0.15, 0.55),
+        new THREE.Vector3(-D.L / 2 + 1.4, D.roofY + 0.25, 0.4),
+      ];
+      m.root.updateMatrixWorld();
+      const gy = this.path.heightAt(bus.s) + 0.05;
+      const pts = local.map((v, k) => {
+        const w = v.clone().applyMatrix4(m.root.matrixWorld);
+        if (k < 2) w.y = gy;
+        return w;
+      });
+      p.speed = (p.look.pace ?? 1.2) * 0.9;
+      this.inside.set(p, finish);
+      this.walkPath(p, pts, finish);
+      return;
+    }
+    p.speed = (p.look.pace ?? 1.2) * 0.75; // narrow aisle
+    this.inside.set(p, finish);
+    this.walkPath(p, path, finish);
   }
 
   /** Continue after a crash: resume at the last served stop. */
@@ -377,7 +458,8 @@ export class StopManager {
     const count = last ? 0 : Math.max(0, 2 + Math.floor(this.rng.next() * 5) - (this.stolen.get(k) ?? 0));
     const out = { x: 0, z: 0 };
     for (let q = 0; q < count; q++) {
-      const p = new Person(this.rng);
+      const pax = this.rollPax();
+      const p = new Person(this.rng, randomLook(this.rng, pax));
       const s = st.s - 7 + this.rng.range(0, 10);
       const i = this.path.idx(s);
       const hw = this.path.width[i] * 0.5;
@@ -386,7 +468,7 @@ export class StopManager {
       p.group.position.set(out.x, y, out.z);
       p.group.rotation.y = Math.atan2(this.path.tz[i], -this.path.tx[i]) + Math.PI + this.rng.range(-0.6, 0.6);
       p.dest = k + 1 + Math.floor(this.rng.next() * (this.path.stops.length - 1 - k));
-      p.userData.pax = this.rollPax();
+      p.userData.pax = pax;
       this.group.add(p.group);
       this.waiting.push(p);
     }
@@ -397,6 +479,22 @@ export class StopManager {
     const st = this.current;
     if (!st) return false;
     return Math.abs(bus.s - st.s) < CONFIG.gameplay.stopZoneLength / 2 + 1.5 && bus.d < 0.3;
+  }
+
+  /** Missed the bus: walk back off the road and go home. */
+  private giveUp(p: Person) {
+    const pos = p.group.position;
+    const pr = this.path.project(pos.x, pos.z, this.path.nearest(pos.x, pos.z, 60)?.i ?? 0, 10);
+    const i = this.path.idx(pr.s);
+    const hw = this.path.width[i] * 0.5;
+    const out = { x: 0, z: 0 };
+    const y = nearHeight(this.path, i, -(hw + this.rng.range(3, 7)), out);
+    if (!this.walkers.includes(p)) this.walkers.push(p);
+    p.speed = (p.look.pace ?? 1.2) * 0.8;
+    p.walkTo(new THREE.Vector3(out.x, y, out.z), () => {
+      this.group.remove(p.group);
+      this.walkers = this.walkers.filter((w) => w !== p);
+    });
   }
 
   private doorWorld(bus: Bus, outward: number): THREE.Vector3 {
@@ -432,7 +530,7 @@ export class StopManager {
     const front = bus.s + CONFIG.bus.length * 0.5 + 2.2;
     const n = Math.min(off, CONFIG.breaks.visibleWalkers);
     for (let q = 0; q < n; q++) {
-      const p = new Person(this.rng);
+      const p = new Person(this.rng, this.riders[q]?.look);
       p.speed = 1.9; // brisk: they want their tea before it gets cold
       const door = this.doorWorld(bus, 0.3);
       p.group.position.copy(door);
@@ -519,6 +617,7 @@ export class StopManager {
     this.events.length = 0;
     this.minutesGained = 0;
     const st = this.current;
+    if (this.inside.size && Math.abs(bus.speed) > 0.4) this.finishInside();
     for (const p of this.walkers) p.update(dt);
     for (const p of this.waiting) p.update(dt);
     for (const f of this.flaggers) for (const p of f.people) p.update(dt);
@@ -559,6 +658,7 @@ export class StopManager {
           if (ex.queueOff > 0) {
             ex.queueOff--;
             const idx = this.riders.findIndex((r) => r.dest <= this.next);
+            const seatWalk = bus.model.saloon.crowd.alightPath(this.riders[idx]); // before their figure goes
             const r = this.riders.splice(idx, 1)[0];
             const km = Math.max(1, Math.abs(st.km - r.boardKm));
             const px = PAX[r.type] ?? PAX.regular;
@@ -566,10 +666,10 @@ export class StopManager {
             const tip = Math.round(fare * CONFIG.gameplay.maxTipFraction * px.tipMul * Math.max(0, (comfort - 30) / 70));
             this.carried++;
             this.events.push({ type: 'fare', fare: fare + px.cargo, tip, pax: r.type, cargo: px.cargo });
-            // walk off toward the village
-            const p = new Person(this.rng);
+            // the same person walks off toward the village
+            const p = new Person(this.rng, r.look);
             const start = this.doorWorld(bus, 0.3);
-            p.group.position.copy(start);
+            p.group.position.copy(seatWalk ? seatWalk[0] : start);
             this.group.add(p.group);
             this.walkers.push(p);
             const i = this.path.idx(bus.s + this.rng.range(-12, 12));
@@ -577,24 +677,45 @@ export class StopManager {
             const out = { x: 0, z: 0 };
             const d = -(hw + this.rng.range(4, 8));
             const y = nearHeight(this.path, i, d, out);
-            p.walkTo(new THREE.Vector3(out.x, y, out.z), () => {
-              this.group.remove(p.group);
-              this.walkers = this.walkers.filter((w) => w !== p);
-            });
+            const away = () => {
+              p.speed = p.look.pace ?? 1.2;
+              p.walkTo(new THREE.Vector3(out.x, y, out.z), () => {
+                this.group.remove(p.group);
+                this.walkers = this.walkers.filter((w) => w !== p);
+              });
+            };
+            if (seatWalk) {
+              // up the aisle from their seat, down the steps, then off home
+              const leftBus = () => {
+                if (!this.inside.delete(p)) return;
+                away();
+              };
+              this.inside.set(p, () => {
+                this.inside.delete(p);
+                p.group.position.copy(start); // bus pulled away: they hopped off at the door
+                p.speed = p.look.pace ?? 1.2;
+                away();
+              });
+              p.speed = (p.look.pace ?? 1.2) * 0.75;
+              this.walkPath(p, [...seatWalk.slice(1), start], leftBus);
+            } else away();
           } else if (ex.queueOn.length > 0) {
             const p = ex.queueOn.shift()!;
             ex.t = 0.45;
             ex.boarding++;
             const boardKm = st.km;
+            this.waiting = this.waiting.filter((w) => w !== p); // now a walker (never updated twice)
             p.walkTo(this.doorWorld(bus, 0.25), () => {
-              ex.boarding--;
-              this.group.remove(p.group);
-              this.waiting = this.waiting.filter((w) => w !== p);
-              if (bus.doorsOpen) {
-                const pax = (p.userData.pax as PaxType) ?? 'regular';
-                this.riders.push({ dest: p.dest, boardKm, type: pax });
-                this.events.push({ type: 'boarded', pax });
+              if (!bus.doorsOpen || Math.abs(bus.speed) > 0.6) {
+                // doors shut in their face: they shrug and walk back to the roadside
+                ex.boarding--;
+                this.giveUp(p);
+                return;
               }
+              const pax = (p.userData.pax as PaxType) ?? 'regular';
+              this.climbIn(p, bus, () => ex.boarding--); // the stop is done once they're sat down
+              this.riders.push({ dest: p.dest, boardKm, type: pax, look: p.look });
+              this.events.push({ type: 'boarded', pax });
             });
             this.walkers.push(p);
           } else if (ex.boarding <= 0) {

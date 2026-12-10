@@ -6,6 +6,7 @@ import { GeoBuilder, vertexColorMaterial } from '../utils/geo';
 import { Rng } from '../utils/rng';
 import { fbm2 } from '../utils/noise';
 import { nearHeight } from './terrain';
+import { groundH } from './ground';
 import { textTexture } from './textures';
 import { activeMap } from '../game/maps';
 import { Person } from '../game/people';
@@ -105,6 +106,18 @@ const T = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) =>
   new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(1, 1, 1));
 
 /** World matrix for a road-aligned frame at (s, d), times a local transform. */
+/** Lower a placed footprint (half sizes hx, hz in its local frame) to the lowest ground under it. */
+function sinkToGround(path: RoadPath, m: THREE.Matrix4, hx: number, hz: number) {
+  const p = new THREE.Vector3();
+  const base = new THREE.Vector3().setFromMatrixPosition(m);
+  let lo = Infinity;
+  for (const [x, z] of [[hx, hz], [hx, -hz], [-hx, hz], [-hx, -hz], [0, 0]]) {
+    p.set(x, 0, z).applyMatrix4(m);
+    lo = Math.min(lo, groundH(path, p.x, p.z, path.nearest(p.x, p.z, 60)?.i ?? 0));
+  }
+  if (lo < base.y) m.elements[13] -= base.y - lo;
+}
+
 function W(path: RoadPath, s: number, d: number, local = new THREE.Matrix4(), onRoad = false): THREE.Matrix4 {
   const f = frame(path, s, d, onRoad);
   return new THREE.Matrix4().compose(f.pos, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, f.yaw, 0)), new THREE.Vector3(1, 1, 1)).multiply(local);
@@ -240,6 +253,7 @@ function buildRoadworks(c: Ctx) {
   if (c.inChunk(ex)) {
     const hw = path.widthAt(ex) * 0.5;
     const m = W(path, ex, hw + 3.6, T(0, 0, 0, 0, 0.5, 0));
+    sinkToGround(path, m, 2.2, 1.6); // tracks sit on the ground, never hang off a slope
     const Y = '#f2b705';
     g.add(new THREE.BoxGeometry(3.4, 0.7, 2.4), '#2a2a2a', m.clone().multiply(T(0, 0.35, 0)));
     g.add(new THREE.BoxGeometry(2.6, 1.0, 2.2), Y, m.clone().multiply(T(-0.3, 1.2, 0)));

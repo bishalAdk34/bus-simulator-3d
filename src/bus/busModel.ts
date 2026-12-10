@@ -5,6 +5,7 @@ import { BUS_TYPES, type BusId } from './busTypes';
 import { textTexture } from '../scenery/textures';
 import { activeMap } from '../game/maps';
 import { buildCabinDecor } from './cabinDecor';
+import { buildSaloon, type Saloon } from './saloon';
 
 /**
  * Nepali buses, built from boxes. Shape + livery come from busTypes.ts.
@@ -19,7 +20,8 @@ export interface BusModel {
   pitch: THREE.Group; // road slope pitch
   body: THREE.Group; // body roll / dive (visual)
   exterior: THREE.Group;
-  interior: THREE.Group;
+  interior: THREE.Group; // driver cockpit
+  saloon: Saloon; // passenger cabin: seats and the riders in them
   wheels: THREE.Object3D[]; // spin around local Z
   frontPivots: THREE.Object3D[]; // steer around Y
   door: THREE.Object3D;
@@ -32,6 +34,9 @@ export interface BusModel {
   flames: THREE.Object3D[]; // diyo flame (flickers)
   wipers: THREE.Object3D[]; // sweep around local X (rotation.x from 0 to about -1.5)
   headlamp: THREE.SpotLight; // real light for night driving (intensity set by the game)
+  /** body panels that dent in a crash (finely subdivided) */
+  dentables: THREE.Mesh[];
+  dims: { L: number; W: number; frontX: number; bodyL: number; lowerTop: number; upperH: number; roofY: number };
 }
 
 export function buildBus(id: BusId = 'pahadi'): BusModel {
@@ -70,37 +75,85 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   const frontAxle = L / 2 - look.frontOverhang;
   const rearAxle = frontAxle - CONFIG.bus.wheelBase;
   const doorXPre = () => (hood ? frontAxle - 1.25 : frontX - (look.frontOverhang > 2 ? 0.95 : 0.8));
+  // the doorway: a real hole in the left side, so you see the steps and the cabin when the door slides open
+  const gapA = doorXPre() - 0.48;
+  const gapB = doorXPre() + 0.48;
+  const doorTop = base + lowerH + upperH * 0.85;
+  const inGap = (x: number, pad = 0) => x > gapA - pad && x < gapB + pad;
+  /** Pieces of [x0, x1] that don't cross the doorway. */
+  const aroundDoor = (x0: number, x1: number): [number, number][] =>
+    x1 <= gapA || x0 >= gapB ? [[x0, x1]] : ([[x0, gapA], [gapB, x1]] as [number, number][]).filter(([a, b]) => b - a > 0.02);
+  /** A long box along the left side, split around the doorway. */
+  const leftRun = (g: GeoBuilder, x0: number, x1: number, h: number, d: number, y: number, z: number, c: THREE.ColorRepresentation) => {
+    for (const [a, b] of aroundDoor(x0, x1)) g.box(b - a, h, d, (a + b) / 2, y, z, c);
+  };
+  /**
+   * The left (-Z) face of a body box, rebuilt as panels around the doorway with
+   * the same texture mapping the box face had (u runs front → rear, v bottom → top).
+   */
+  const leftFace = (m: THREE.Material, x0: number, x1: number, y0: number, y1: number, z: number, holeTop: number) => {
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const quad = (a: number, b: number, c: number, d: number) => {
+      // a..b along x, c..d along y; faces -Z (counter-clockwise seen from the left)
+      const U = (x: number) => (x1 - x) / (x1 - x0);
+      const V = (y: number) => (y - y0) / (y1 - y0);
+      const P = [
+        [b, c],
+        [a, c],
+        [a, d],
+        [b, c],
+        [a, d],
+        [b, d],
+      ];
+      for (const [x, y] of P) {
+        pos.push(x, y, z);
+        uv.push(U(x), V(y));
+      }
+    };
+    for (const [a, b] of aroundDoor(x0, x1)) quad(a, b, y0, y1);
+    if (holeTop < y1 && gapB > x0 && gapA < x1) quad(Math.max(gapA, x0), Math.min(gapB, x1), Math.max(holeTop, y0), y1);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.computeVertexNormals();
+    return new THREE.Mesh(geo, m);
+  };
+  const noFace = new THREE.MeshBasicMaterial({ visible: false });
 
   // lower body with livery
   const sideMat = paint({ map: look.side() });
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(bodyL, lowerH, W), [
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(bodyL, lowerH, W, 12, 2, 4), [
     hood ? trim : paint({ map: look.front() }),
     paint({ map: look.rear() }),
-    roofMat,
+    noFace, // open top: the cabin shows through the windows
     dark,
     sideMat,
-    sideMat,
+    noFace, // left side: rebuilt below with the doorway cut out
   ]);
   lower.position.set(bodyCx, base + lowerH / 2, 0);
   exterior.add(lower);
+  exterior.add(leftFace(sideMat, bodyCx - bodyL / 2, bodyCx + bodyL / 2, base, lowerTop, -W / 2, lowerTop));
 
-  // window band
-  const winMat = glassMat({ map: look.windows() });
-  const upper = new THREE.Mesh(new THREE.BoxGeometry(bodyL - 0.06, upperH, W - 0.04), [
+  // window band: the side glass is see-through, so you can spot the riders inside
+  const winMat = glassMat({ map: look.windows(), transparent: true, depthWrite: false });
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(bodyL - 0.06, upperH, W - 0.04, 12, 2, 4), [
     glassMat({ map: look.windshield() }),
     glassMat({ color: look.rearWindow }),
     roofMat,
     dark,
     winMat,
-    winMat,
+    noFace,
   ]);
   upper.position.set(bodyCx, lowerTop + upperH / 2, 0);
   exterior.add(upper);
+  exterior.add(leftFace(winMat, bodyCx - (bodyL - 0.06) / 2, bodyCx + (bodyL - 0.06) / 2, lowerTop, roofY, -(W - 0.04) / 2, doorTop));
+  const dentables: THREE.Mesh[] = [lower, upper];
 
   // bonnet (Tata)
   if (hood) {
     const hoodH = 0.95;
-    const hoodMesh = new THREE.Mesh(new THREE.BoxGeometry(hoodLen + 0.02, hoodH, W - 0.25), [
+    const hoodMesh = new THREE.Mesh(new THREE.BoxGeometry(hoodLen + 0.02, hoodH, W - 0.25, 4, 3, 5), [
       paint({ map: look.front() }),
       trim,
       paint({ color: '#f1ece0' }),
@@ -110,6 +163,7 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
     ]);
     hoodMesh.position.set(L / 2 - hoodLen / 2, base + hoodH / 2, 0);
     exterior.add(hoodMesh);
+    dentables.push(hoodMesh);
   }
 
   const gb = new GeoBuilder();
@@ -202,29 +256,28 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   const n = look.windowCount;
   for (let k = 1; k < n; k++) {
     const x = bodyCx - bodyL / 2 + (bodyL * k) / n;
-    for (const z of [-W / 2 - 0.012, W / 2 + 0.012]) gb.box(0.07, upperH - 0.12, 0.03, x, lowerTop + upperH / 2, z, look.pillar);
+    for (const z of [-W / 2 - 0.012, W / 2 + 0.012]) if (z > 0 || !inGap(x, 0.04)) gb.box(0.07, upperH - 0.12, 0.03, x, lowerTop + upperH / 2, z, look.pillar);
   }
   for (const z of [-W / 2 - 0.02, W / 2 + 0.02]) {
-    gb.box(bodyL - 0.1, 0.05, 0.04, bodyCx, lowerTop + 0.01, z, chrome); // sill
+    if (z < 0) leftRun(gb, bodyCx - bodyL / 2 + 0.05, bodyCx + bodyL / 2 - 0.05, 0.05, 0.04, lowerTop + 0.01, z, chrome);
+    else gb.box(bodyL - 0.1, 0.05, 0.04, bodyCx, lowerTop + 0.01, z, chrome); // sill
     gb.box(bodyL - 0.1, 0.05, 0.06, bodyCx, roofY - 0.03, z * 1.01, coach ? black : '#9a9a9a'); // gutter
-    if (!coach) gb.box(bodyL - 0.3, 0.05, 0.03, bodyCx, base + 0.42, z, chrome); // side moulding
+    if (!coach) leftRun(gb, bodyCx - bodyL / 2 + 0.15, bodyCx + bodyL / 2 - 0.15, 0.05, 0.03, base + 0.42, z, chrome); // side moulding
     else {
-      gb.box(bodyL - 0.2, 0.2, 0.03, bodyCx, base + 0.1, z, '#2a2a2a'); // skirt
+      leftRun(gb, bodyCx - bodyL / 2 + 0.1, bodyCx + bodyL / 2 - 0.1, 0.2, 0.03, base + 0.1, z, '#2a2a2a'); // skirt
       // luggage bay doors between the axles
       for (let x = rearAxle + 0.9; x < frontAxle - 1.0; x += 1.55) gb.box(0.03, lowerH * 0.55, 0.035, x, base + lowerH * 0.32, z, '#888');
     }
     // amber side marker lights + rear red reflector
-    for (let x = -L / 2 + 1.2; x < frontX - 1.2; x += 1.9) gb.box(0.12, 0.06, 0.03, x, base + 0.12, z * 1.005, '#ffa21a');
+    for (let x = -L / 2 + 1.2; x < frontX - 1.2; x += 1.9) if (z > 0 || !inGap(x, 0.1)) gb.box(0.12, 0.06, 0.03, x, base + 0.12, z * 1.005, '#ffa21a');
     gb.box(0.16, 0.1, 0.03, -L / 2 + 0.35, base + 0.25, z * 1.005, '#d01818');
   }
   // fuel tank + battery box (right side) and door steps (left)
   gb.box(1.2, 0.45, 0.5, (frontAxle + rearAxle) / 2 + 0.6, 0.62, W / 2 - 0.32, '#2a2a2a');
   gb.cyl(0.07, 0.07, 0.06, 8, (frontAxle + rearAxle) / 2 + 0.2, 0.86, W / 2 - 0.12, chrome);
   gb.box(1.0, 0.4, 0.45, (frontAxle + rearAxle) / 2 - 1.0, 0.6, -W / 2 + 0.3, '#2f2f2f');
-  gb.box(0.95, 0.06, 0.32, doorXPre(), 0.38, -W / 2 + 0.05, '#555');
-  gb.box(0.95, 0.06, 0.28, doorXPre(), 0.12 + 0.38 * 0.5, -W / 2 + 0.2, '#444');
-  // grab handle next to the door
-  gb.box(0.03, 0.7, 0.03, doorXPre() - 0.55, base + lowerH * 0.75, -W / 2 - 0.05, chrome);
+  // grab handle beside the doorway (front side, clear of the sliding door)
+  gb.box(0.03, 0.7, 0.03, gapB + 0.06, base + lowerH * 0.75, -W / 2 - 0.05, chrome);
   // windshield wipers: separate pivots so they can sweep in the rain (seen from outside and from the cabin)
   const wipers: THREE.Object3D[] = [];
   const wiperMat = new THREE.MeshLambertMaterial({ color: '#111111' });
@@ -255,11 +308,7 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   // roof hatch + antenna
   gb.box(0.7, 0.08, 0.7, bodyCx - 1.5, roofY + (coach ? 0.18 : 0.26), 0, '#cfcfcf');
   gb.cyl(0.01, 0.01, 0.6, 4, frontX - 1.0, roofY + 0.5, W / 2 - 0.3, black, 0.2, 0, 0);
-  // driver behind the windshield (seen from outside)
-  const dx = frontX - 1.55;
-  gb.box(0.35, 0.55, 0.42, dx, lowerTop + 0.0, 0.62, '#e8e8e8');
-  gb.ico(0.14, 0, dx + 0.05, lowerTop + 0.42, 0.62, '#8d5a3b');
-  gb.box(0.26, 0.1, 0.24, dx + 0.03, lowerTop + 0.58, 0.62, '#7b1f1f'); // dhaka topi
+  // (the driver sits in the cabin: see saloon.ts)
   // indicators
   for (const z of [-1.05, 1.05]) gb.box(0.05, 0.14, 0.2, L / 2 + 0.02, hood ? 1.2 : 0.95, z * (W / 2.5), '#ff9f0a');
   const deco = new THREE.Mesh(gb.build(), vertexColorMaterial());
@@ -408,12 +457,32 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
     const n = Math.floor((W - 0.24) / 0.077);
     for (let k = 0; k < n; k++) ig.cone(0.03, 0.09, 4, frontX - 0.12, 2.92 + ry, -W / 2 + 0.12 + k * 0.077, fc[k % 5]);
   }
+  const cabWall = coach ? '#3a3f45' : '#8b1e18';
   for (const z of [-W / 2 + 0.05, W / 2 - 0.05]) {
-    ig.box(3.0, 0.1, 0.06, frontX - 1.6, lowerTop, z, pillar);
-    ig.box(0.1, upperH, 0.06, frontX - 1.3, lowerTop + upperH / 2, z, pillar);
-    ig.box(3.0, lowerH - 0.1, 0.05, frontX - 1.6, base + lowerH / 2 + 0.05, z, coach ? '#3a3f45' : '#8b1e18');
+    if (z > 0) {
+      ig.box(3.0, 0.1, 0.06, frontX - 1.6, lowerTop, z, pillar);
+      ig.box(3.0, lowerH - 0.1, 0.05, frontX - 1.6, base + lowerH / 2 + 0.05, z, cabWall);
+    } else {
+      leftRun(ig, frontX - 3.1, frontX - 0.1, 0.1, 0.06, lowerTop, z, pillar);
+      leftRun(ig, frontX - 3.1, frontX - 0.1, lowerH - 0.1, 0.05, base + lowerH / 2 + 0.05, z, cabWall);
+    }
+    if (z > 0 || !inGap(frontX - 1.3, 0.06)) ig.box(0.1, upperH, 0.06, frontX - 1.3, lowerTop + upperH / 2, z, pillar);
   }
-  ig.box(3.2, 0.05, W - 0.1, frontX - 1.7, 0.95, 0, '#2a2a2a');
+  // floor, with the stepwell cut out by the door
+  ig.box(3.2, 0.05, W - 0.65, frontX - 1.7, 0.95, 0.275, '#2a2a2a');
+  leftRun(ig, frontX - 3.3, frontX - 0.1, 0.05, 0.55, 0.95, -W / 2 + 0.325, '#2a2a2a');
+  // stepwell: two chequer-plate steps with yellow nosing, side walls, a grab pole
+  {
+    const dxm = doorXPre();
+    const w = gapB - gapA - 0.04;
+    ig.box(w, 0.36, 0.3, dxm, 0.24, -W / 2 + 0.17, '#6f6f6f'); // lower step (top 0.42)
+    ig.box(w, 0.03, 0.04, dxm, 0.425, -W / 2 + 0.04, '#f2c40f');
+    ig.box(w, 0.66, 0.3, dxm, 0.39, -W / 2 + 0.47, '#7a7a7a'); // upper step (top 0.72)
+    ig.box(w, 0.03, 0.04, dxm, 0.725, -W / 2 + 0.34, '#f2c40f');
+    ig.box(w, 0.25, 0.04, dxm, 0.85, -W / 2 + 0.62, '#555'); // riser up to the floor
+    for (const x of [gapA + 0.02, gapB - 0.02]) ig.box(0.04, lowerTop - 0.1, 0.62, x, 0.1 + (lowerTop - 0.1) / 2, -W / 2 + 0.33, cabWall);
+    ig.cyl(0.02, 0.02, lowerTop + 0.5 - 0.45, 6, gapB - 0.08, (lowerTop + 0.5 + 0.45) / 2, -W / 2 + 0.1, chrome);
+  }
   ig.box(0.5, 0.12, 0.5, frontX - 1.55, 1.45 + dy * 0.5, 0.6, coach ? '#222' : '#5a3a2a');
   ig.box(0.12, 0.7, 0.5, frontX - 1.85, 1.8 + dy * 0.5, 0.6, coach ? '#222' : '#5a3a2a');
   ig.cyl(0.02, 0.02, 0.5, 5, frontX - 1.0, 1.25, 0.1, '#333', 0, 0, 0.3);
@@ -439,11 +508,42 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   swMount.add(swTilt);
   swTilt.add(sw);
   interior.add(swMount);
-  interior.visible = false;
+
+  // passenger saloon (always shown: visible through the windows, and from the cabin camera)
+  const SEATS: Record<string, [string, string, string, string]> = {
+    // vinyl, headrest cover, wall panel, ceiling
+    pahadi: ['#7a1c1c', '#f1efe6', '#8b1e18', '#7a1f5c'],
+    tata: ['#2d5f3a', '#e9e2cf', '#2f6fb0', '#e8e2d0'],
+    tourist: ['#2c3e66', '#f4f4f0', '#3a3f45', '#d9d4c8'],
+    hill: ['#3b5f7a', '#f0f0ea', '#3a3f45', '#d9d4c8'],
+  };
+  const [vinyl, cover, wall, ceiling] = SEATS[type.id] ?? SEATS.pahadi;
+  const saloon = buildSaloon({
+    L,
+    W,
+    base,
+    lowerTop,
+    roofY,
+    frontX,
+    doorX,
+    bodyCx,
+    bodyL,
+    windowCount: look.windowCount,
+    coach,
+    hood,
+    seats: CONFIG.gameplay.capacity,
+    driverSeat: new THREE.Vector3(frontX - 1.6, 1.51 + dy * 0.5, 0.6),
+    vinyl,
+    cover,
+    wall,
+    ceiling,
+    pillar: coach ? '#2b2b2b' : look.pillar,
+  });
+  body.add(saloon.group);
 
   const driverEye = new THREE.Object3D();
   driverEye.position.set(frontX - 1.8, 2.5 + dy, 0.62);
   body.add(driverEye);
 
-  return { root, pitch, body, exterior, interior, wheels, frontPivots, door: doorPivot, doorX, doorZ, steeringWheel: sw, driverEye, headlights, charm: decor.charm, flames: decor.flames, wipers, headlamp };
+  return { root, pitch, body, exterior, interior, saloon, wheels, frontPivots, door: doorPivot, doorX, doorZ, steeringWheel: sw, driverEye, headlights, charm: decor.charm, flames: decor.flames, wipers, headlamp, dentables, dims: { L, W, frontX, bodyL, lowerTop, upperH, roofY } };
 }

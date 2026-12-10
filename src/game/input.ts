@@ -1,6 +1,6 @@
 import type { DriveInput } from '../bus/Bus';
 
-export type Action = 'horn' | 'camera' | 'doors' | 'pause' | 'radio' | 'skipBreak' | 'gearUp' | 'gearDown' | 'gearMode' | 'gearR' | 'gearN' | 'gear1' | 'gear2' | 'gear3' | 'gear4' | 'gear5' | 'look' | 'autopilot' | 'overload';
+export type Action = 'horn' | 'camera' | 'doors' | 'pause' | 'radio' | 'skipBreak' | 'gearUp' | 'gearDown' | 'gearMode' | 'gearR' | 'gearN' | 'gear1' | 'gear2' | 'gear3' | 'gear4' | 'gear5' | 'look' | 'autopilot' | 'overload' | 'ignition' | 'controls';
 
 /**
  * Unified input: keyboard + on-screen touch controls write into the same state.
@@ -62,8 +62,16 @@ export class Input {
         case 'KeyR':
           this.fire('gearR');
           break;
+        case 'KeyK':
+          this.fire('ignition');
+          break;
         case 'KeyN':
           this.fire('gearN');
+          break;
+        case 'Slash': // ? : full controls list
+        case 'F1':
+          this.fire('controls');
+          e.preventDefault();
           break;
         case 'Digit1':
         case 'Digit2':

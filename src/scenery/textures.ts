@@ -471,8 +471,12 @@ export function busWindowsTexture(): THREE.Texture {
     grd.addColorStop(0.5, '#8fb0c2');
     grd.addColorStop(0.56, '#3d5b6c');
     grd.addColorStop(1, '#1d2c35');
+    // see-through glass: the riders inside show through
+    g.clearRect(x, 12, w, H - 26);
+    g.globalAlpha = 0.16;
     g.fillStyle = grd;
     g.fillRect(x, 12, w, H - 26);
+    g.globalAlpha = 1;
     // curtain tied at the top
     g.fillStyle = curtains[k % curtains.length];
     g.beginPath();

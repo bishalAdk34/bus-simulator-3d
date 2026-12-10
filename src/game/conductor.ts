@@ -5,7 +5,9 @@ import { slug } from './routes';
  * subtitle and spoken with:
  *   1. a recorded clip, if you dropped one into src/assets/voice/
  *      (`<lineId>-<place-slug>.mp3` first, then `<lineId>.mp3`), else
- *   2. the browser's text-to-speech (a Nepali voice if the device has one,
+ *   2. the pre-made Nepali neural-voice clip for that exact wording
+ *      (src/assets/voice/tts, made by `npm run voices`), else
+ *   3. the browser's text-to-speech (a Nepali voice if the device has one,
  *      otherwise Hindi, which reads Devanagari well enough).
  */
 export type Speaker = 'conductor' | 'passenger';
@@ -156,7 +158,10 @@ const LINES: Record<string, LineDef> = {
   },
   cow: {
     who: 'conductor',
-    v: [['गाई! गाई! हर्न बजाउनुस्, नठोक्नुस्!', 'Gai! Gai! Horn bajaunus, nathoknus!']],
+    v: [
+      ['दाइ, अगाडि बाटोमा गाई छ! हर्न बजाउनुस्, नठोक्नुस्!', 'Dai, agadi bato ma gai chha! Horn bajaunus, nathoknus!'],
+      ['ओहो, गाई! बिस्तारै दाइ, हर्न बजाउनुस्!', 'Oho, gai! Bistarai dai, horn bajaunus!'],
+    ],
   },
   standoff: {
     who: 'conductor',
@@ -244,6 +249,14 @@ for (const [path, url] of Object.entries(
   CLIPS[name] = url;
 }
 
+// Pre-made Nepali neural voices: src/assets/voice/tts/<line>.<variant>[.<place>].mp3 (npm run voices)
+const TTS_CLIPS: Record<string, string> = {};
+for (const [path, url] of Object.entries(
+  import.meta.glob('../assets/voice/tts/*.mp3', { eager: true, query: '?url', import: 'default' }) as Record<string, string>,
+)) {
+  TTS_CLIPS[path.split('/').pop()!.replace(/\.mp3$/, '')] = url;
+}
+
 interface Queued {
   id: string;
   who: Speaker;
@@ -326,7 +339,8 @@ export class Conductor {
     const ps = /\{place\}/.test(neT) && place ? slug(place.name) : dest ? slug(dest.name) : '';
     // lines that name a place only use a clip recorded for that place
     const named = /\{(place|dest)\}/.test(neT);
-    const clip = named ? (ps ? CLIPS[`${key}-${ps}`] : undefined) : CLIPS[key];
+    const own = named ? (ps ? CLIPS[`${key}-${ps}`] : undefined) : CLIPS[key];
+    const clip = own ?? (named ? (ps ? TTS_CLIPS[`${key}.${n}.${ps}`] : undefined) : TTS_CLIPS[`${key}.${n}`]);
     const q: Queued = { id: String(id), who: def.who, ne: fill(neT), roman: fill(roT), clip, prio: opts.prio ?? 1, at: this.time };
     this.queue.push(q);
     this.queue.sort((a, b) => b.prio - a.prio || a.at - b.at);

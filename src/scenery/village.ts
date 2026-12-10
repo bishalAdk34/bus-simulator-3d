@@ -10,6 +10,7 @@ import { foliageMaterial } from './foliage';
 import { stupaEyesTexture, textTexture } from './textures';
 import { addFlagString } from './props';
 import { activeMap } from '../game/maps';
+import { obstacles } from '../game/obstacles';
 import type { VillageStyle } from '../game/legs';
 import { civicGeometry, villageCivics, villageLooks, type VillageLook } from './villageLook';
 
@@ -650,7 +651,7 @@ function shivaTempleGeometry(): THREE.BufferGeometry {
   return g.build();
 }
 
-function teaShopGeometry(): THREE.BufferGeometry {
+export function teaShopGeometry(): THREE.BufferGeometry {
   const g = new GeoBuilder();
   const w = 4.6;
   const d = 3.6;
@@ -750,10 +751,15 @@ function shelterGeometry(roof = '#3f6fa8'): THREE.BufferGeometry {
 const _o = { x: 0, z: 0 };
 
 /** Put an object on the ground at (s, side*(hw+e)) facing the road. */
-function placeFacingRoad(path: RoadPath, obj: THREE.Object3D, s: number, side: 1 | -1, e: number, yawOffset = 0, lift = 0) {
+export function placeFacingRoad(path: RoadPath, obj: THREE.Object3D, s: number, side: 1 | -1, e: number, yawOffset = 0, lift = 0) {
   const i = path.idx(s);
   const hw = path.width[i] * 0.5;
   const d = side * (hw + e);
+  // footprint in the object's own frame (before it is placed), so the bus can crash into it off-road
+  obj.position.set(0, 0, 0);
+  obj.rotation.set(0, 0, 0);
+  obj.updateMatrixWorld(true);
+  _box.setFromObject(obj);
   const y = nearHeight(path, i, d, _o);
   obj.position.set(_o.x, y + lift, _o.z);
   // direction toward road = -side * right
@@ -762,10 +768,25 @@ function placeFacingRoad(path: RoadPath, obj: THREE.Object3D, s: number, side: 1
   const dx = -side * rx;
   const dz = -side * rz;
   obj.rotation.y = Math.atan2(dx, dz) + yawOffset;
+  if (!_box.isEmpty()) {
+    const hx = (_box.max.x - _box.min.x) / 2;
+    const hz = (_box.max.z - _box.min.z) / 2;
+    const tall = _box.max.y - _box.min.y > 0.9;
+    if (tall && hx > 0.25 && hz > 0.25) {
+      // box centre offset, rotated into the world
+      const cx = (_box.max.x + _box.min.x) / 2;
+      const cz = (_box.max.z + _box.min.z) / 2;
+      const yaw = obj.rotation.y;
+      const wx = _o.x + cx * Math.cos(yaw) + cz * Math.sin(yaw);
+      const wz = _o.z - cx * Math.sin(yaw) + cz * Math.cos(yaw);
+      obstacles.add({ x: wx, z: wz, hx, hz, yaw, kind: hx * hz > 2 ? 'building' : 'prop' });
+    }
+  }
   return obj;
 }
+const _box = new THREE.Box3();
 
-function signBoard(path: RoadPath, s: number, side: 1 | -1, e: number, tex: THREE.Texture, w: number, h: number, postH: number): THREE.Group {
+export function signBoard(path: RoadPath, s: number, side: 1 | -1, e: number, tex: THREE.Texture, w: number, h: number, postH: number): THREE.Group {
   const grp = new THREE.Group();
   const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, postH, 0.1), new THREE.MeshLambertMaterial({ color: '#555' }));
   post.position.y = postH / 2;
@@ -868,7 +889,7 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
       const nearStop = Math.abs(sc - stop.s) < 14;
       const sideSkip = vs.kind === 'pass' ? 0.35 : vs.density > 1.2 ? 0.08 : town ? 0.2 : 0.4;
       const layoutSkip = (L === 'oneSide' && side < 0 && rng.chance(0.85)) || (L === 'cluster' && side < 0 && rng.chance(0.5));
-      const skip = layoutSkip || (side < 0 && (nearStop || rng.chance(sideSkip))) || (side > 0 && (Math.abs(sc - (stop.s + 16)) < 5 || (!!stop.break && sc > stop.s + 19 && sc < stop.s + 44))) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
+      const skip = layoutSkip || path.blocksChowk(sc, w / 2 + 1, side) || (side < 0 && (nearStop || rng.chance(sideSkip))) || (side > 0 && (Math.abs(sc - (stop.s + 16)) < 5 || (!!stop.break && sc > stop.s + 19 && sc < stop.s + 44))) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
       const e = (side > 0 ? 3.2 : 3.6) + d / 2 + rng.range(0, side > 0 ? 3 : 1.5) * (vs.density > 1.2 ? 0.3 : 1) + back + (L === 'scattered' ? rng.range(2, 9) : 0);
       if (!skip && inChunk(sc)) {
         const m = shadowMesh(geo);

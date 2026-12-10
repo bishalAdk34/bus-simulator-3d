@@ -83,6 +83,10 @@ export const NIGHT: TimePreset = {
 
 const _a = new THREE.Color();
 const _b = new THREE.Color();
+const UP = new THREE.Vector3(0, 1, 0);
+const SNAP_R = new THREE.Vector3();
+const SNAP_U = new THREE.Vector3();
+const SNAP_P = new THREE.Vector3();
 const COLOR_KEYS = ['top', 'horizon', 'bottom', 'fog', 'sun', 'hemiSky', 'hemiGround', 'haze'] as const;
 
 /** Linear blend of two presets (colours in sRGB, good enough for a sky). */
@@ -214,7 +218,19 @@ export class Sky {
   /** Keep sky centred on camera and the shadow frustum around the focus point. */
   update(camera: THREE.Camera, focus: THREE.Vector3) {
     this.mesh.position.copy(camera.position);
-    this.sun.position.copy(focus).addScaledVector(this.sunDir, 150);
-    this.sun.target.position.copy(focus);
+    // Snap the shadow frustum to whole shadow-map texels (in light space) so shadows
+    // don't crawl and shimmer as the bus moves.
+    const sc = this.sun.shadow.camera;
+    const texel = (sc.right - sc.left) / this.sun.shadow.mapSize.x;
+    const r = SNAP_R.crossVectors(UP, this.sunDir);
+    if (r.lengthSq() < 1e-6) r.set(1, 0, 0);
+    r.normalize();
+    const u = SNAP_U.crossVectors(this.sunDir, r).normalize();
+    const fr = Math.round(focus.dot(r) / texel) * texel;
+    const fu = Math.round(focus.dot(u) / texel) * texel;
+    const fd = focus.dot(this.sunDir);
+    const snapped = SNAP_P.copy(r).multiplyScalar(fr).addScaledVector(u, fu).addScaledVector(this.sunDir, fd);
+    this.sun.position.copy(snapped).addScaledVector(this.sunDir, 150);
+    this.sun.target.position.copy(snapped);
   }
 }

@@ -1,4 +1,5 @@
 import type { Progress, Settings } from '../game/save';
+import { addSongs, listSongs, removeSong, type StoredSong } from '../audio/songStore';
 import { rupees } from './hud';
 import { BUS_ORDER, BUS_TYPES, type BusId } from '../bus/busTypes';
 import { MAP_ORDER, MAPS, routeById } from '../game/maps';
@@ -54,6 +55,8 @@ export interface RunSummary {
 
 type Handler = () => void;
 
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 /** All full-screen menus (start, settings, help, pause, crash, route complete, loading). */
 export class Menus {
   private screens: Record<string, HTMLDivElement> = {};
@@ -70,6 +73,10 @@ export class Menus {
   onUpgrade: (id: BusId, k: UpgradeKind) => void = () => {};
   onRepair: (id: BusId) => void = () => {};
   onDaily: () => void = () => {};
+  /** The in-game song list changed (added / removed). */
+  onSongsChange: (songs: StoredSong[]) => void = () => {};
+  /** ▶ pressed next to a song: returns the radio label to show. */
+  onPlaySong: (id: string) => string | null = () => null;
   private progress: Progress | null = null;
 
   constructor(private settings: Settings, private mobile: boolean) {
@@ -187,6 +194,15 @@ export class Menus {
           <button data-v="morning">🌅 Morning</button><button data-v="afternoon">🌇 Afternoon</button><button data-v="night">🌙 Night bus</button></div></div>
         <div class="setting"><label>Volume</label><input type="range" min="0" max="1" step="0.05" id="s-vol"/></div>
         <div class="setting"><label>Bus music 📻</label><input type="range" min="0" max="1" step="0.05" id="s-music"/></div>
+        <div class="songs">
+          <div class="setting"><label>My songs 🎵</label>
+            <button class="btn small" id="s-add-song">➕ Add songs</button>
+            <input type="file" id="s-song-file" accept="audio/*,.mp3,.ogg,.m4a,.aac,.wav,.flac,.opus" multiple hidden/></div>
+          <ul id="s-song-list"></ul>
+          <p class="songs-note" id="s-song-note">Pick MP3s (or other audio) from your device. They are saved in this browser and play on the bus radio (📻 / G). You can also drop audio files onto the game window.</p>
+        </div>
+        <div class="setting"><label>Horn 📯</label><div class="seg" data-key="horn">
+          <button data-v="air">Air horn</button><button data-v="tamil">Musical</button><button data-v="lorry">Lorry</button><button data-v="synth">Classic</button></div></div>
         <div class="setting"><label>Conductor voice</label><div class="seg" data-key="voice">
           <button data-v="true">On</button><button data-v="false">Subtitles only</button></div></div>
         <div class="setting"><label>FPS counter</label><div class="seg" data-key="showFps">
@@ -201,7 +217,7 @@ export class Menus {
           <p>🚏 <b>Bus stops:</b> pull up inside the yellow box on your lane, come to a full stop, then <b>open the doors</b> (E / 🚪). Passengers get on and off and pay fares. Close the doors before you drive away.</p>
           <p>☕ <b>Tea and khana breaks:</b> at HOTEL stops (Dumre, Muglin, Malekhu…) everyone gets off to eat. Keep the doors open and wait. When the conductor shouts <i>"hidnus hidnus!"</i> they come back, and the horn hurries them up. Drive off early and you leave people behind. Skip a meal stop and hungry passengers get grumpy (🍛 hunger bar).</p>
           <p>🧢 <b>Conductor:</b> he calls out every place as it comes (<i>"Muglin, Muglin! jharne?"</i>) and bangs on the bus to say go (<i>"jaam jaam!"</i>). Turn his voice off in Settings to keep only the subtitles.</p>
-          <p>📻 <b>Radio:</b> ${this.mobile ? 'tap 📻' : 'press G or click 📻'} to cycle Off → Bus FM (madal and bansuri) → your own songs. Put MP3s in <code>src/assets/music/</code> and restart the dev server. Passengers like music.</p>
+          <p>📻 <b>Radio:</b> ${this.mobile ? 'tap 📻' : 'press G or click 📻'} to cycle Off → Bus FM (madal and bansuri) → your own songs. Add your own songs in ⚙ <b>Settings → My songs</b>${this.mobile ? '' : ' or drop MP3s onto the game window'}. Passengers like music.</p>
           <p>📯 <b>Horn</b> before blind corners (yellow HORN signs): you earn a small bonus, the way real drivers do on hill roads.</p>
           <p>😊 <b>Comfort:</b> hard braking, fast corners and bumps upset passengers. Happy passengers tip more.</p>
           <p>⚙ <b>Gears:</b> automatic by default. Switch to manual in Settings, ${this.mobile ? 'by tapping the gear display, then shift with ▲ ▼' : 'with M or by pressing X / Z (up / down), 1–5, R reverse, N neutral'}. Low gears pull hard up steep ukalo and hold the bus back on descents (engine braking). Higher gears go faster but lug at low speed. Watch the rev bar: red means the redline.</p>
@@ -211,7 +227,7 @@ export class Menus {
           <p>🌧 <b>Weather and night:</b> the sky follows the bus clock. Pick a 🌙 night bus in Settings (better fares, fewer vehicles, dark roads). Monsoon rain makes the road slippery (brake earlier, corners slower); hill fog shortens what you can see, so honk early on every bend.</p>
           <p>🏦 <b>Career:</b> what you earn goes in your wallet. In the 🚌 garage buy new buses, upgrade brakes, engine and suspension, and pay for repairs (damage carries over between runs). Good runs raise your ★ reputation, which unlocks routes and buses. 📅 The daily challenge is the same road for everyone today.</p>
           <p>⚠️ Keep left (Nepal drives on the left). Oncoming trucks, jeeps and bikes use the right lane. Brake <b>before</b> the hairpins. The bus is heavy, slow uphill and fast downhill.</p>
-          <p>${this.mobile ? '📱 Left side: steer. Right side: gas and brake. Use both thumbs together.' : '⌨️ W/S or ↑/↓ drive and brake (hold S to reverse; hold Shift for gentle gas), A/D or ←/→ steer, Space handbrake, H horn, E doors, C camera, P pause.'}</p>
+          <p>${this.mobile ? '📱 Tap 🔑 to start the engine. Left side: steer. Right side: gas and brake. Use both thumbs together.' : '⌨️ K starts the engine (the bus starts switched off). W/S or ↑/↓ drive and brake (hold S to reverse; hold Shift for gentle gas), A/D or ←/→ steer, Space handbrake, H horn, E doors, C camera, P pause.'}</p>
         </div>
         <div class="menu-btns"><button class="btn primary" data-act="back">Got it</button></div>
       </div>`);
@@ -363,6 +379,26 @@ export class Menus {
       this.settings.musicVolume = parseFloat(mus.value);
       this.onSettingsChange(this.settings);
     });
+    const file = scr.querySelector('#s-song-file') as HTMLInputElement;
+    scr.querySelector('#s-add-song')!.addEventListener('click', () => file.click());
+    file.addEventListener('change', () => {
+      const files = [...(file.files ?? [])];
+      file.value = '';
+      if (files.length) void this.addSongFiles(files);
+    });
+    scr.querySelector('#s-song-list')!.addEventListener('click', (ev) => {
+      const b = (ev.target as HTMLElement).closest<HTMLButtonElement>('button[data-song]');
+      if (!b) return;
+      const id = b.dataset.song!;
+      if (b.dataset.op === 'play') {
+        const label = this.onPlaySong(id);
+        if (label) this.songNote(`📻 Radio set to “${label}”. It plays while you drive.`);
+      } else {
+        void removeSong(id)
+          .then(() => this.refreshSongs())
+          .catch((e) => this.songNote(`Could not remove: ${(e as Error).message}`, true));
+      }
+    });
   }
 
   private lastOwned: BusId = 'pahadi';
@@ -434,6 +470,52 @@ export class Menus {
     (this.screens['title'].querySelector('#t-busname') as HTMLElement).textContent = BUS_TYPES[id]?.name ?? '';
     (this.screens['title'].querySelector('#t-mapname') as HTMLElement).textContent = routeById(this.settings.route).name;
     this.screens['maps'].querySelectorAll<HTMLElement>('.map-card').forEach((b) => b.classList.toggle('on', b.dataset.map === this.settings.route));
+  }
+
+  /** Save audio files as radio songs (from the picker or a drop). Returns how many were added. */
+  async addSongFiles(files: File[]): Promise<number> {
+    try {
+      const n = await addSongs(files);
+      await this.refreshSongs();
+      const skipped = files.length - n;
+      this.songNote(
+        n ? `Added ${n} song${n > 1 ? 's' : ''}${skipped ? ` (${skipped} non-audio file${skipped > 1 ? 's' : ''} skipped)` : ''}. Press 📻 / G to listen.` : 'Those were not audio files.',
+        !n,
+      );
+      return n;
+    } catch (e) {
+      this.songNote(`Could not save songs: ${(e as Error).message}`, true);
+      return 0;
+    }
+  }
+
+  /** Reload the saved songs, redraw the list and tell the game. */
+  async refreshSongs(): Promise<StoredSong[]> {
+    let songs: StoredSong[] = [];
+    try {
+      songs = await listSongs();
+    } catch {
+      /* no IndexedDB (private mode): the folder songs still work */
+    }
+    const ul = this.screens['settings'].querySelector('#s-song-list') as HTMLUListElement;
+    ul.innerHTML = songs.length
+      ? songs
+          .map(
+            (sg) =>
+              `<li><span class="song-name" title="${esc(sg.name)}">${esc(sg.name)}</span>` +
+              `<button class="btn small" data-op="play" data-song="${sg.id}" title="Play on the bus radio">▶</button>` +
+              `<button class="btn small" data-op="del" data-song="${sg.id}" title="Remove">✕</button></li>`,
+          )
+          .join('')
+      : '<li class="empty">No songs added yet</li>';
+    this.onSongsChange(songs);
+    return songs;
+  }
+
+  private songNote(msg: string, bad = false) {
+    const n = this.screens['settings'].querySelector('#s-song-note') as HTMLElement;
+    n.textContent = msg;
+    n.classList.toggle('bad', bad);
   }
 
   private openSettings(from: 'title' | 'pause') {

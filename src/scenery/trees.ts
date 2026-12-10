@@ -1,3 +1,4 @@
+import { obstacles } from '../game/obstacles';
 import * as THREE from 'three';
 import type { RoadPath } from '../road/RoadPath';
 import type { Chunk } from './World';
@@ -152,6 +153,16 @@ let floorI = 0;
 function place(list: Placement[], kind: TreeKind, x: number, y: number, z: number, scale: number, rot: number, tint: number, rng: Rng) {
   // keep the gravel river flats of a valley-floor map mostly bare
   if (floorPath && floorPath.floorMask[floorI] > 0.5 && y < floorPath.riverY[floorI] + 1.6 && rng.chance(0.88)) return;
+  // keep chowk lanes clear
+  if (floorPath && floorPath.chowkNear(floorI)) {
+    const ck = floorPath.chowkNear(floorI)!;
+    const nr = floorPath.nearest(x, z, 90);
+    if (nr && (ck.side === 0 || Math.sign(nr.d) === ck.side)) {
+      const e = Math.abs(nr.d) - floorPath.width[nr.i] / 2;
+      const half = ck.laneW / 2 + 2.5 + (e > ck.len - 16 ? 10 : 0); // the hamlet yard at the lane end
+      if (Math.abs(floorPath.sOf(nr.i) - ck.s) < half && e < ck.len + 24) return;
+    }
+  }
   _q.setFromAxisAngle(_up, rot);
   _s.set(scale * rng.range(0.9, 1.1), scale * rng.range(0.9, 1.15), scale * rng.range(0.9, 1.1));
   _p.set(x, y, z);
@@ -174,6 +185,13 @@ function toInstanced(list: Placement[], shadows: boolean, group: THREE.Group, rn
     kinds.get(p.kind)!.push(p);
   }
   for (const [kind, items] of kinds) {
+    // near trees are solid: a trunk the bus can hit off-road (hidden instances above the density are skipped)
+    if (!kind.startsWith('far') && kind !== 'banana' && kind !== 'bush') {
+      items.forEach((p, k) => {
+        p.m.decompose(_p, _q, _s);
+        obstacles.add({ x: _p.x, z: _p.z, hx: 0.28 * _s.x, hz: 0, yaw: 0, kind: 'tree', rank: k / items.length });
+      });
+    }
     const tg = treeGeometry(kind);
     const parts: [THREE.BufferGeometry, THREE.Material][] = [];
     if (tg.trunk) parts.push([tg.trunk, barkMaterial()]);

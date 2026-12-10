@@ -31,7 +31,7 @@ export class DustFx {
 
   update(dt: number, bus: Bus) {
     const v = Math.abs(bus.speed);
-    if (this.enabled && bus.state === 'driving' && v > 2.5) {
+    if ((this.enabled || bus.offRoad > 0.5) && bus.state === 'driving' && v > 2.5) {
       this.acc += dt * Math.min(60, v * 3.2);
       const fx = Math.cos(bus.heading);
       const fz = Math.sin(bus.heading);

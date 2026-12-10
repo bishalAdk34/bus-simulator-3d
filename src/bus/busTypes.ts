@@ -61,15 +61,18 @@ function tex(key: string, w: number, h: number, draw: (g: CanvasRenderingContext
   return t;
 }
 
-function glass(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+function glass(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 1) {
+  if (alpha < 1) g.clearRect(x, y, w, h); // see-through side windows
   const grd = g.createLinearGradient(x, y, x + w, y + h);
   grd.addColorStop(0, '#24394a');
   grd.addColorStop(0.42, '#4a6c82');
   grd.addColorStop(0.5, '#93b4c6');
   grd.addColorStop(0.58, '#3a5a6c');
   grd.addColorStop(1, '#16232c');
+  g.globalAlpha = alpha;
   g.fillStyle = grd;
   g.fillRect(x, y, w, h);
+  g.globalAlpha = 1;
 }
 
 function fringe(g: CanvasRenderingContext2D, x0: number, x1: number, y: number, size: number) {
@@ -134,7 +137,7 @@ const tataWindows = () =>
     for (let k = 0; k < n; k++) {
       const x = (k * W) / n + 10;
       const w = W / n - 20;
-      glass(g, x, 12, w, H - 28);
+      glass(g, x, 12, w, H - 28, 0.16);
       // orange window decals like the photos
       g.fillStyle = '#ff8a1c';
       g.font = 'bold italic 22px system-ui';
@@ -240,8 +243,8 @@ const coachWindows = () =>
     g.fillRect(0, 0, W, H);
     for (let k = 0; k < 8; k++) {
       const x = (k * W) / 8 + 4;
-      glass(g, x, 6, W / 8 - 8, H - 12);
-      g.fillStyle = 'rgba(10,15,20,0.45)';
+      glass(g, x, 6, W / 8 - 8, H - 12, 0.14);
+      g.fillStyle = 'rgba(10,15,20,0.12)'; // tinted coach glass
       g.fillRect(x, 6, W / 8 - 8, H - 12);
     }
     g.fillStyle = '#f07d1a';
@@ -375,7 +378,7 @@ export const BUS_TYPES: Record<BusId, BusType> = {
     nameNe: 'पहाडी यातायात',
     blurb: 'The classic red hill bus. Roof piled with luggage, a balanced all-rounder.',
     stats: { speed: 3, power: 3, handling: 3, comfort: 3 },
-    capacity: 40,
+    capacity: 30, // every bus seats exactly 30 (see bus/saloon.ts)
     comfortMul: 1,
     tipMul: 1,
     physics: { length: 10.5, width: 2.5, wheelBase: 5.6, maxSpeed: 19, engineAccel: 1.75, brakeDecel: 5.2, maxSteerDeg: 36, maxLateralAccel: 4.2 },
@@ -406,7 +409,7 @@ export const BUS_TYPES: Record<BusId, BusType> = {
     nameNe: 'रोड किङ',
     blurb: 'Old bonnet-nosed Tata local. Tough and slow; passengers feel every bump.',
     stats: { speed: 2, power: 3, handling: 4, comfort: 2 },
-    capacity: 42,
+    capacity: 30, // every bus seats exactly 30 (see bus/saloon.ts)
     comfortMul: 1.3,
     tipMul: 0.9,
     physics: { length: 9.8, width: 2.45, wheelBase: 5.0, maxSpeed: 16.5, engineAccel: 1.55, brakeDecel: 4.8, maxSteerDeg: 38, maxLateralAccel: 4.0, bodyRollFactor: 0.028 },
@@ -437,7 +440,7 @@ export const BUS_TYPES: Record<BusId, BusType> = {
     nameNe: 'टुरिस्ट कोच',
     blurb: 'Modern white and orange coach. Fast, smooth and comfortable; tourists tip well.',
     stats: { speed: 5, power: 4, handling: 2, comfort: 5 },
-    capacity: 36,
+    capacity: 30, // every bus seats exactly 30 (see bus/saloon.ts)
     comfortMul: 0.65,
     tipMul: 1.4,
     physics: { length: 10.9, width: 2.5, wheelBase: 5.8, maxSpeed: 22, engineAccel: 2.0, brakeDecel: 5.8, maxSteerDeg: 34, maxLateralAccel: 4.4, bodyRollFactor: 0.016 },
@@ -468,7 +471,7 @@ export const BUS_TYPES: Record<BusId, BusType> = {
     nameNe: 'हिल टुरिस्ट',
     blurb: 'Blue and green midi bus with mountain decals. Short and nimble on the hairpins.',
     stats: { speed: 4, power: 5, handling: 5, comfort: 4 },
-    capacity: 30,
+    capacity: 30, // every bus seats exactly 30 (see bus/saloon.ts)
     comfortMul: 0.85,
     tipMul: 1.15,
     physics: { length: 8.6, width: 2.35, wheelBase: 4.5, maxSpeed: 20, engineAccel: 2.15, brakeDecel: 5.6, maxSteerDeg: 38, maxLateralAccel: 4.5, bodyRollFactor: 0.02 },

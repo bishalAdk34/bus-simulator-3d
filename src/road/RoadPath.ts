@@ -53,6 +53,23 @@ const PIECE_LEN: Record<Exclude<LegFeature, 'none'>, number> = {
   haat: 120,
 };
 
+/**
+ * A chowk: a junction where a side road / village lane meets the highway.
+ * side 1 = lane climbs off the hill side, -1 = drops off the valley side,
+ * 0 = crossroads (both sides, flat country). The lane runs straight out,
+ * perpendicular to the road, `len` metres, at `grade`.
+ */
+export interface Chowk {
+  s: number;
+  side: 1 | -1 | 0;
+  len: number;
+  laneW: number;
+  grade: number;
+  town: boolean;
+  dirt: boolean;
+  to: [string, string]; // where the side road goes (en, ne) for the sign
+}
+
 export interface BlindCorner {
   s0: number; // curve start
   apex: number;
@@ -117,6 +134,9 @@ export class RoadPath {
   blindCorners: BlindCorner[] = [];
   waterfalls: number[] = [];
   narrowZones: [number, number][] = [];
+  chowks: Chowk[] = [];
+  /** per sample: index into chowks for samples within ~16 m of one, else -1 */
+  chowkIdx!: Int16Array;
 
   // spatial hash for nearest-road queries
   private cell = 20;
@@ -140,6 +160,7 @@ export class RoadPath {
 
     this.defineStops();
     this.planSetPieces(new Rng(seed * 7 + 13));
+    this.planChowks(new Rng(seed * 13 + 5));
     this.genCurvature(rng);
     this.integrate();
     this.genElevation(rng);
@@ -432,6 +453,64 @@ export class RoadPath {
     return null;
   }
 
+  private planChowks(rng: Rng) {
+    const SIDE_TOWNS: [string, string][] = [
+      ['Gaun', 'गाउँ'], ['Bazaar', 'बजार'], ['School', 'विद्यालय'], ['Health Post', 'स्वास्थ्य चौकी'], ['Temple', 'मन्दिर'], ['Ward Office', 'वडा कार्यालय'], ['Danda', 'डाँडा'], ['Besi', 'बेसी'], ['Khola', 'खोला'], ['Tole', 'टोल'],
+    ];
+    const flat = (s: number) => this.legAt(s).plain > 0.5;
+    const add = (s: number, town: boolean) => {
+      if (s < 120 || s > this.length - 120) return;
+      if (this.chowks.some((c) => Math.abs(c.s - s) < 160)) return;
+      if (this.pieceAt(s, 70)) return;
+      const plain = flat(s);
+      const side: 1 | -1 | 0 = plain && rng.chance(0.6) ? 0 : rng.chance(0.62) ? 1 : -1;
+      const name = SIDE_TOWNS[rng.int(0, SIDE_TOWNS.length - 1)];
+      this.chowks.push({
+        s,
+        side,
+        len: town ? 60 : side === 1 ? 32 : 44,
+        laneW: town ? 6 : rng.range(4.2, 5.2),
+        grade: plain ? 0 : side === 1 ? 0.13 : -0.09,
+        town,
+        dirt: !town && rng.chance(0.55),
+        to: name,
+      });
+    };
+    for (const st of this.stops) {
+      if (st.kind === 'stop') {
+        if (rng.chance(0.6)) add(st.s - 22, false);
+      } else add(st.s + (st.kind === 'start' ? 62 : -62), true);
+    }
+    // a junction or two out on the open road on every stretch
+    for (let k = 0; k < this.stops.length - 1; k++) {
+      const a = this.stops[k].s + 200;
+      const b = this.stops[k + 1].s - 200;
+      if (b - a < 150) continue;
+      const n = (b - a) > 1400 ? 2 : 1;
+      for (let q = 0; q < n; q++) if (rng.chance(0.65)) add(a + (b - a) * ((q + rng.range(0.25, 0.75)) / n), false);
+    }
+    this.chowks.sort((x, y) => x.s - y.s);
+    this.chowkIdx = new Int16Array(this.n).fill(-1);
+    this.chowks.forEach((c, k) => {
+      for (let i = this.idx(c.s - 24); i <= this.idx(c.s + 24); i++) this.chowkIdx[i] = k; // lane + hamlet yard at its end
+    });
+  }
+
+  /** Chowk whose lane (or its end hamlet) is near sample i (within ~24 m), or null. */
+  chowkNear(i: number): Chowk | null {
+    const k = this.chowkIdx[i];
+    return k >= 0 ? this.chowks[k] : null;
+  }
+
+  /** True when a footprint centred at s (half length `half` along the road) on `side` would block a chowk lane. */
+  blocksChowk(s: number, half: number, side: 1 | -1): boolean {
+    for (const c of this.chowks) {
+      if (c.side !== 0 && c.side !== side) continue;
+      if (Math.abs(c.s - s) < half + c.laneW / 2 + 1.5) return true;
+    }
+    return false;
+  }
+
   roughAt(s: number): number {
     return this.lerpArr(this.roughMask, s);
   }
@@ -460,9 +539,11 @@ export class RoadPath {
     // villages / towns force straight road
     const forced = new Uint8Array(n);
     for (const st of this.stops) {
-      const half = st.kind === 'stop' ? 85 : 130;
+      const half = st.kind === 'stop' ? 60 : 100;
       for (let i = this.idx(st.s - half); i <= this.idx(st.s + half); i++) forced[i] = 1;
     }
+    // junctions sit on a short straight
+    for (const c of this.chowks) for (let i = this.idx(c.s - 38); i <= this.idx(c.s + 38); i++) forced[i] = 1;
     // check posts, school zones and bridges sit on straight road
     for (const sp of this.setPieces) {
       if (sp.kind !== 'checkpost' && sp.kind !== 'school' && sp.kind !== 'bridge') continue;
@@ -578,9 +659,14 @@ export class RoadPath {
       // villages are flatter
       let v = 0;
       for (const st of this.stops) v = Math.max(v, 1 - smoothstep(60, 140, Math.abs(si - st.s)));
-      // rolling crests (ridges, plains): blind summits and dips
+      for (const c of this.chowks) v = Math.max(v, 0.9 * (1 - smoothstep(25, 70, Math.abs(si - c.s))));
+      // rolling crests and dips everywhere (stronger on ridges / plains): blind summits, sags
       const leg = this.legAt(si);
-      if (leg.undulate > 0) g += leg.undulate * Math.sin((si / 165) * Math.PI * 2 + this.legIndex(si) * 1.7);
+      const und = Math.max(leg.undulate, 0.022);
+      g += und * Math.sin((si / 165) * Math.PI * 2 + this.legIndex(si) * 1.7);
+      g += 0.6 * und * Math.sin((si / 71) * Math.PI * 2 + 0.6 + this.legIndex(si));
+      // khola crossings: the road drops into a stream bed and climbs out again
+      g += this.kholaDip(si);
       // bridges, check posts and school zones are level
       const sp = this.pieceAt(si, 40);
       if (sp && (sp.kind === 'bridge' || sp.kind === 'checkpost' || sp.kind === 'school')) v = Math.max(v, 0.8);
@@ -598,8 +684,8 @@ export class RoadPath {
       y -= this.grade[i] * this.step;
       this.py[i] = y;
     }
-    // vertical smoothing
-    this.py.set(movingAverage(this.py, 12));
+    // vertical smoothing (light: keep the sags and crests)
+    this.py.set(movingAverage(this.py, 9));
     // speed breakers in school zones
     for (const sp of this.setPieces) {
       if (sp.kind !== 'school') continue;
@@ -611,6 +697,29 @@ export class RoadPath {
       }
     }
     for (let i = 1; i < n - 1; i++) this.grade[i] = (this.py[i + 1] - this.py[i - 1]) / (2 * this.step);
+  }
+
+  private kholaCache: number[] | null = null;
+  /** Grade added at s by the stream-bed dips (a V of about ±9% over ~70 m). */
+  private kholaDip(s: number): number {
+    if (!this.kholaCache) {
+      const r = new Rng(Math.floor(this.length) * 3 + 11);
+      const at: number[] = [];
+      for (let x = 250; x < this.length - 250; x += r.range(420, 900)) {
+        if (this.inVillage(x - 90, x + 90) !== null || this.pieceAt(x, 60) || this.chowks.some((c) => Math.abs(c.s - x) < 120)) continue;
+        if (this.legAt(x).plain > 0.5 && r.chance(0.5)) continue;
+        at.push(x);
+      }
+      this.kholaCache = at;
+    }
+    let g = 0;
+    for (const c of this.kholaCache) {
+      const x = s - c;
+      if (Math.abs(x) > 40) continue;
+      // down then up: derivative of a smooth bump
+      g += -0.09 * Math.sin((x / 40) * Math.PI);
+    }
+    return g;
   }
 
   private genWidthAndGuards(rng: Rng) {
@@ -683,6 +792,8 @@ export class RoadPath {
     for (const cs of this.crossings) for (let i = this.idx(cs - 45); i <= this.idx(cs + 45); i++) this.crossMask[i] = Math.max(this.crossMask[i], 1 - smoothstep(24, 42, Math.abs(this.sOf(i) - cs)));
     // open kerb at bus stops so passengers can reach the shelter
     for (const st of this.stops) for (let i = this.idx(st.s - 26); i <= this.idx(st.s + 26); i++) this.guard[i] = 0;
+    // and where a side road joins
+    for (const c of this.chowks) for (let i = this.idx(c.s - c.laneW / 2 - 6); i <= this.idx(c.s + c.laneW / 2 + 6); i++) this.guard[i] = 0;
   }
 
   private genMasks(rng: Rng) {

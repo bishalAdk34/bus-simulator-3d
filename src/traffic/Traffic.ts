@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../game/config';
-import type { RoadPath } from '../road/RoadPath';
+import type { Chowk, RoadPath } from '../road/RoadPath';
+import { groundH } from '../scenery/ground';
 import type { Bus } from '../bus/Bus';
 import { ANIMALS, buildVehicle, SPECS, type VehicleKind } from './vehicles';
 import { animateAnimal, setLying } from './animals';
@@ -36,14 +37,37 @@ export interface Vehicle {
   lying: boolean; // a cow dozing on the road
   prevS: number;
   prevD: number;
+  /** at a chowk: pulling out of / turning into a side lane */
+  cross: CrossState | null;
+  /** chowks this vehicle already decided not to turn into */
+  passed: Set<Chowk>;
+  gone: boolean;
+  face: number;
+  /** pass-by sound already played for this approach */
+  passSnd: boolean;
+}
+
+interface CrossState {
+  c: Chowk;
+  side: 1 | -1;
+  phase: 'out' | 'wait' | 'turn' | 'in' | 'leave';
+  e: number; // metres up the lane from the road edge
+  t: number;
+  clearT: number;
+  turnDir: -1 | 1;
+  fromS: number;
+  fromD: number;
 }
 
 export type TrafficEvent =
-  | { type: 'collision'; kind: VehicleKind; impact: number }
+  /** atFault: the bus drove into it (false = it drove into the bus, e.g. rear-ended a stopped bus) */
+  | { type: 'collision'; kind: VehicleKind; impact: number; atFault: boolean; s: number; d: number }
   | { type: 'honk'; dist: number }
   | { type: 'rivalStop'; stop: number }
   | { type: 'standoff'; phase: 'blocked' | 'reversing' }
-  | { type: 'yield'; kind: VehicleKind };
+  | { type: 'yield'; kind: VehicleKind }
+  /** a vehicle is about to go past the bus (side: -1 left … 1 right) */
+  | { type: 'passBy'; kind: VehicleKind; closing: number; side: number; lateral: number };
 
 /**
  * Traffic on the hill road (Nepal drives on the left):
@@ -60,6 +84,7 @@ export class Traffic {
   private group = new THREE.Group();
   private tmp = { x: 0, y: 0, z: 0 };
   private honkT = 0; // the bus honked recently
+  private seeded = new Set<Chowk>();
 
   constructor(private path: RoadPath, scene: THREE.Scene) {
     scene.add(this.group);
@@ -68,6 +93,7 @@ export class Traffic {
   clear() {
     for (const v of this.vehicles) this.group.remove(v.obj);
     this.vehicles = [];
+    this.seeded.clear();
   }
 
   /** The bus sounded its horn. */
@@ -149,7 +175,99 @@ export class Traffic {
       lying,
       prevS: s,
       prevD: d,
+      cross: null,
+      passed: new Set(),
+      gone: false,
+      face: 0,
+      passSnd: false,
     });
+  }
+
+  /** A vehicle waiting up a chowk lane to pull out onto the highway. */
+  private seedChowk(c: Chowk) {
+    const q = this.rng.next();
+    const kind: VehicleKind = q < 0.35 ? 'bike' : q < 0.65 ? 'jeep' : q < 0.85 ? 'tractor' : 'micro';
+    const side: 1 | -1 = c.side === 0 ? (this.rng.chance(0.5) ? 1 : -1) : c.side;
+    this.add(kind, 0, c.s);
+    const v = this.vehicles[this.vehicles.length - 1];
+    const e = Math.min(c.len - 3, 22) * this.rng.range(0.6, 1);
+    v.cross = { c, side, phase: 'out', e, t: 0, clearT: 0, turnDir: this.rng.chance(0.5) ? 1 : -1, fromS: 0, fromD: 0 };
+    v.speed = 0;
+    v.stopT = this.rng.range(0, 3); // sets off when it likes
+    v.d = side * (this.path.widthAt(c.s) / 2 + e);
+    v.s = c.s - side * c.laneW * 0.22; // keeps to its left
+    v.face = this.path.headingAt(c.s) + (side > 0 ? -Math.PI / 2 : Math.PI / 2);
+  }
+
+  /** Chowk movements: pull out, give way, turn onto the highway; or turn off it and drive away up the lane. */
+  private crossing(v: Vehicle, dt: number, bus: Bus) {
+    const x = v.cross!;
+    const c = x.c;
+    const hw = this.path.widthAt(c.s) / 2;
+    const ease = (t: number) => t * t * (3 - 2 * t);
+    const cruise = v.kind === 'bike' ? 4.5 : v.kind === 'tractor' ? 2.5 : 3.8;
+    if (v.stopT > 0) {
+      v.stopT -= dt;
+      return;
+    }
+    if (x.phase === 'out' || x.phase === 'wait') {
+      // conflict: the bus (or anything else) coming through the junction
+      const gapBus = (c.s - bus.s) * Math.sign(bus.speed || 1);
+      const busComing = gapBus > -CONFIG.bus.length && gapBus < 18 + Math.abs(bus.speed) * 3.5 && Math.abs(bus.speed) > 0.4;
+      const busBlocking = Math.abs(c.s - bus.s) < CONFIG.bus.length / 2 + 4 && Math.abs(bus.d) < hw + 1;
+      const other = this.vehicles.some((o) => o !== v && !o.cross && o.dir !== 0 && Math.abs(o.s - c.s) < 22);
+      const blocked = busComing || busBlocking || other;
+      if (x.phase === 'out') {
+        const stopAt = 2.2;
+        const target = x.e > stopAt + 4 ? cruise : Math.max(0.6, (x.e - stopAt) * 0.8);
+        v.speed += clamp(target - v.speed, -3 * dt, 1.5 * dt);
+        x.e = Math.max(stopAt, x.e - v.speed * dt);
+        if (x.e <= stopAt + 0.05) {
+          x.phase = 'wait';
+          v.speed = 0;
+        }
+      } else {
+        x.clearT = blocked ? 0 : x.clearT + dt;
+        if (x.clearT > 0.9) {
+          x.phase = 'turn';
+          x.t = 0;
+          x.fromS = v.s;
+          x.fromD = x.side * (hw + x.e);
+        }
+      }
+      v.d = x.side * (hw + x.e);
+      return;
+    }
+    if (x.phase === 'turn' || x.phase === 'in') {
+      x.t = Math.min(1, x.t + dt / 2.4);
+      const k = ease(x.t);
+      if (x.phase === 'turn') {
+        const laneD = x.turnDir > 0 ? -hw * 0.5 : hw * 0.5;
+        v.s = x.fromS + x.turnDir * 7 * k;
+        v.d = x.fromD + (laneD - x.fromD) * Math.min(1, k * 1.25);
+        if (x.t >= 1) {
+          v.cross = null;
+          v.dir = x.turnDir;
+          v.speed = 3;
+          v.d = laneD;
+        }
+      } else {
+        const toS = c.s - x.side * c.laneW * 0.22 * -1;
+        v.s = x.fromS + (toS - x.fromS) * k;
+        v.d = x.fromD + (x.side * (hw + 4) - x.fromD) * k * k;
+        if (x.t >= 1) {
+          x.phase = 'leave';
+          x.e = 4;
+          v.speed = 3;
+        }
+      }
+      return;
+    }
+    // leave: up the lane and away
+    v.speed += clamp(cruise - v.speed, -3 * dt, 1.5 * dt);
+    x.e += v.speed * dt;
+    v.d = x.side * (hw + x.e);
+    if (x.e > Math.min(c.len, 40)) v.gone = true;
   }
 
   update(dt: number, bus: Bus) {
@@ -162,7 +280,7 @@ export class Traffic {
     this.honkT = Math.max(0, this.honkT - dt);
     // despawn (animals that fled are gone once out of sight)
     this.vehicles = this.vehicles.filter((v) => {
-      const keep = v.s > bus.s - T.despawnBehind && v.s < bus.s + 1000 && v.s > 5 && v.s < p.length + 200;
+      const keep = !v.gone && v.s > bus.s - T.despawnBehind && v.s < bus.s + 1000 && v.s > 5 && v.s < p.length + 200;
       if (!keep) this.group.remove(v.obj);
       return keep;
     });
@@ -174,19 +292,62 @@ export class Traffic {
       if (ok && !inStop) this.spawn(s);
     }
 
+    // someone waiting to pull out at the next chowks
+    for (const c of p.chowks) {
+      const ahead = c.s - bus.s;
+      if (ahead < 70 || ahead > 300 || this.seeded.has(c)) continue;
+      this.seeded.add(c);
+      if (this.rng.chance(c.town ? 0.9 : 0.6)) this.seedChowk(c);
+      if (c.town && this.rng.chance(0.6)) this.seedChowk(c);
+    }
+
     for (const v of this.vehicles) {
       v.hitCooldown = Math.max(0, v.hitCooldown - dt);
-      if (v.dir < 0) this.oncoming(v, dt, bus, honked);
+      // highway traffic sometimes turns off into a chowk lane
+      if (!v.cross && v.dir !== 0 && v.kind !== 'truck' && v.kind !== 'micro' && v.standoff === 'none') {
+        for (const c of p.chowks) {
+          const to = (c.s - v.s) * v.dir;
+          if (to < 4 || to > 10 || v.passed.has(c)) continue;
+          v.passed.add(c);
+          if (Math.abs(c.s - bus.s) > 25 && this.rng.chance(0.3)) {
+            const side: 1 | -1 = c.side === 0 ? (this.rng.chance(0.5) ? 1 : -1) : c.side;
+            v.cross = { c, side, phase: 'in', e: 0, t: 0, clearT: 0, turnDir: v.dir as 1 | -1, fromS: v.s, fromD: v.d };
+            v.dir = 0;
+          }
+        }
+      }
+      if (v.cross) this.crossing(v, dt, bus);
+      else if (v.dir < 0) this.oncoming(v, dt, bus, honked);
       else if (v.dir > 0) this.sameWay(v, dt, bus, honked);
       else this.animal(v, dt, bus, honked);
 
+      // going past the bus: start the pass-by sound so its loudest moment lands as they cross
+      if (v.dir !== 0) {
+        const rel = v.s - bus.s;
+        const relV = (v.cross ? 0 : v.dir * v.speed) - bus.speed; // d(rel)/dt
+        const closing = Math.abs(relV);
+        const lateral = Math.abs(v.d - bus.d);
+        if (Math.abs(rel) > 45) v.passSnd = false;
+        else if (!v.passSnd && rel * relV < 0 && closing > 2 && lateral < 12 && Math.abs(rel) < closing * 0.75 + (v.len + CONFIG.bus.length) / 2) {
+          v.passSnd = true;
+          this.events.push({ type: 'passBy', kind: v.kind, closing, side: (v.d - bus.d) / 5, lateral });
+        }
+      }
       // collision with the bus (road-space boxes)
       const ds = Math.abs(v.s - bus.s);
       const dd = Math.abs(v.d - bus.d);
-      if (bus.state === 'driving' && ds < (v.len + CONFIG.bus.length) / 2 - 0.3 && dd < (v.wid + CONFIG.bus.width) / 2 - 0.15) {
+      const sideways = !!v.cross && v.cross.phase !== 'turn' && v.cross.phase !== 'in';
+      const vl = sideways ? v.wid : v.len;
+      const vw = sideways ? v.len : v.wid;
+      if (bus.state === 'driving' && ds < (vl + CONFIG.bus.length) / 2 - 0.3 && dd < (vw + CONFIG.bus.width) / 2 - 0.15) {
         if (v.hitCooldown <= 0) {
           const impact = v.dir < 0 ? Math.abs(bus.speed) + v.speed : Math.abs(bus.speed - v.dir * v.speed);
-          this.events.push({ type: 'collision', kind: v.kind, impact });
+          // who closed the gap? speeds toward each other along the road
+          const side = Math.sign(v.s - bus.s) || 1; // where the vehicle is: +1 ahead, -1 behind
+          const busToward = bus.speed * side;
+          const vehToward = -v.dir * v.speed * side;
+          const atFault = v.cross ? v.cross.phase === 'wait' || v.cross.phase === 'out' || Math.abs(bus.speed) > 4 : v.dir === 0 || busToward > 0.8 || (busToward > 0.3 && busToward >= vehToward);
+          this.events.push({ type: 'collision', kind: v.kind, impact, atFault, s: v.s, d: v.d });
           v.hitCooldown = 2.5;
           v.stopT = 3.5;
           v.speed = 0;
@@ -194,17 +355,36 @@ export class Traffic {
           if (v.dir > 0) v.yieldT = Math.max(v.yieldT, 4); // after a bump the driver keeps to the edge
         }
         // separate along the road
-        const push = (v.len + CONFIG.bus.length) / 2 - 0.3 - ds;
-        v.s += Math.sign(v.s - bus.s || 1) * Math.min(push, 0.5);
+        const push = (vl + CONFIG.bus.length) / 2 - 0.3 - ds;
+        if (!v.cross) v.s += Math.sign(v.s - bus.s || 1) * Math.min(push, 0.5);
       }
 
       // place: oncoming face -s, the others face +s (animals face their wander direction)
+      const ox = v.obj.position.x;
+      const oz = v.obj.position.z;
       p.pointAt(v.s, v.d, this.tmp);
-      v.obj.position.set(this.tmp.x, this.tmp.y, this.tmp.z);
+      // off the tarmac (chowk lanes, verges): stand on the ground
+      const offRoad = Math.abs(v.d) > p.widthAt(v.s) / 2 + 0.6;
+      const y = offRoad ? groundH(p, this.tmp.x, this.tmp.z, p.idx(v.s)) : this.tmp.y;
+      v.obj.position.set(this.tmp.x, y, this.tmp.z);
       const h = p.headingAt(v.s);
-      const face = v.dir < 0 ? h + Math.PI : v.dir > 0 ? h : h + (v.flee ? v.flee * 1.4 : Math.sin(v.wander) * 1.2);
+      let face = v.dir < 0 ? h + Math.PI : v.dir > 0 ? h : h + (v.flee ? v.flee * 1.4 : Math.sin(v.wander) * 1.2);
+      if (v.cross) {
+        const mx = this.tmp.x - ox;
+        const mz = this.tmp.z - oz;
+        const sgn = v.cross.side;
+        // waiting / driving on the lane: nose along it; turning: along the motion
+        if (Math.hypot(mx, mz) > 0.002 && Math.hypot(mx, mz) < 3) face = Math.atan2(mz, mx);
+        else if (v.cross.phase === 'leave') face = h + (sgn > 0 ? Math.PI / 2 : -Math.PI / 2);
+        else face = v.cross.phase === 'turn' ? v.face : h + (sgn > 0 ? -Math.PI / 2 : Math.PI / 2);
+        let df = face - v.face;
+        while (df > Math.PI) df -= 2 * Math.PI;
+        while (df < -Math.PI) df += 2 * Math.PI;
+        face = v.face + df * Math.min(1, dt * 8);
+      }
+      v.face = face;
       v.obj.rotation.set(0, -face, 0);
-      v.obj.rotateZ((v.dir < 0 ? -1 : 1) * Math.atan(p.gradeAt(v.s)));
+      if (!v.cross && !offRoad) v.obj.rotateZ((v.dir < 0 ? -1 : 1) * Math.atan(p.gradeAt(v.s)));
       if (v.kind === 'bike') v.obj.rotateX(clamp(-p.curvAt(v.s) * v.speed * v.speed * 0.08, -0.35, 0.35));
     }
   }
@@ -321,6 +501,19 @@ export class Traffic {
     if (lead) target = Math.min(target, lead.speed * 0.9);
     let laneD = -hw * 0.5;
     const behind = v.s - bus.s; // > 0: the bus is behind us
+    // the bus is ahead in our lane: follow it, never drive into it. If it is
+    // stopped (at a stop, or waiting), squeeze past on the right when there is room.
+    const B = CONFIG.bus;
+    const gapBus = -behind - (v.len + B.length) / 2;
+    if (gapBus > -2 && gapBus < 45) {
+      const busFwd = Math.max(0, bus.speed);
+      if (busFwd < 1.2 && gapBus < 28) {
+        const passD = bus.d + (B.width + v.wid) / 2 + 0.7;
+        if (passD + v.wid / 2 <= hw + 0.4) laneD = passD;
+      }
+      const inLane = Math.abs(bus.d - v.d) < (v.wid + B.width) / 2 + 0.5;
+      if (inLane) target = Math.min(target, busFwd + Math.sqrt(2 * 3 * Math.max(0, gapBus - 4)));
+    }
     // the bus honks close behind: tractors and laden trucks pull over and slow ("side dinus")
     if (honked && v.kind !== 'micro' && behind > 0 && behind < 45 && v.yieldT <= 0) {
       v.yieldT = T.yieldSec;

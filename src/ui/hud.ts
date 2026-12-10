@@ -22,6 +22,7 @@ export interface HudData {
   brakeTemp: number; // 0..1
   engineTemp: number; // 0.3..1
   overload: boolean; // standing riders allowed
+  engine: 'off' | 'cranking' | 'on';
   paxMix: string; // tooltip: who's aboard
 }
 
@@ -42,6 +43,8 @@ export class Hud {
   private needle!: SVGLineElement;
   private speedTxt!: SVGTextElement;
   private routeDots: HTMLElement[] = [];
+  private fillRect!: SVGRectElement;
+  private profile: number[] = []; // 0..1 heights (0 = top of strip), evenly spaced along the route
   private acc = 0;
   onCamera?: () => void;
   onPause?: () => void;
@@ -50,6 +53,9 @@ export class Hud {
   onSkipBreak?: () => void;
   onAutopilot?: () => void;
   onOverload?: () => void;
+  onIgnition?: () => void;
+  private ctxKey = '';
+  private engineState = '';
   private apText = '';
 
   constructor() {
@@ -68,7 +74,18 @@ export class Hud {
       </div>
       <div id="hud-top" class="hud-panel">
         <div id="next-stop">Next: <span id="h-stop">—</span><span class="dist" id="h-dist"></span></div>
-        <div id="route"><div class="fill" id="h-fill"></div><span class="busmark" id="h-busmark">🚌</span></div>
+        <div id="route" title="Elevation profile of the road ahead">
+          <svg id="h-prof" viewBox="0 0 100 30" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="prof-g" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#ffc93c" stop-opacity="0.95"/><stop offset="1" stop-color="#ff8c2b" stop-opacity="0.35"/></linearGradient>
+              <clipPath id="prof-clip"><rect id="h-fill" x="0" y="0" width="0" height="30"/></clipPath>
+            </defs>
+            <path id="h-prof-bg" d="" fill="rgba(255,255,255,0.13)"/>
+            <path id="h-prof-line" d="" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+            <path id="h-prof-done" d="" fill="url(#prof-g)" clip-path="url(#prof-clip)"/>
+          </svg>
+          <span class="busmark" id="h-busmark">🚌</span>
+        </div>
       </div>
       <div id="hud-right">
         <button class="icon-btn" id="h-ai" title="Autopilot: let the AI drive (I)">🤖</button>
@@ -91,14 +108,42 @@ export class Hud {
           <text x="118" y="100" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="9">km/h</text>
         </svg>
       </div>
+      <button id="h-key" class="off" title="Engine start / stop (K)"><svg class="k-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.6 6.8a7.5 7.5 0 1 0 10.8 0"/></svg><span id="h-key-txt">START</span></button>
       <div id="gearbox" class="hud-panel" title="Gearbox: click or M to switch auto / manual">
         <div class="gb-rpm"><i id="h-rpm"></i></div>
         <div class="gb-main"><span id="h-gear">1</span><small id="h-gmode">AUTO</small></div>
       </div>
-      <div id="keys-hint" class="hud-panel">
-        <b>W</b><b>S</b> drive/brake (<b>⇧</b> gentle) · <b>A</b><b>D</b> steer · <b>␣</b> handbrake<br/>
-        <b>X</b><b>Z</b> gear up/down · <b>1</b>-<b>5</b> <b>R</b> <b>N</b> · <b>M</b> auto/manual<br/>
-        <b>H</b> horn · <b>E</b> doors · <b>O</b> pack riders · <b>G</b> radio · <b>C</b> camera · <b>V</b> look around · <b>I</b> autopilot · <b>P</b> pause
+      <div id="ctx-keys"></div>
+      <button id="h-help" class="hud-panel" title="All controls (?)"><b>?</b> Controls</button>
+      <div id="controls" class="hud-panel hidden">
+        <div class="c-head"><span>Controls</span><button id="c-close" title="Close (?)">✕</button></div>
+        <div class="c-grid">
+          <div class="c-col"><h4>Drive</h4>
+            <p><kbd>W</kbd><kbd>S</kbd> Gas / brake <small>(hold <kbd>⇧</kbd> gentle)</small></p>
+            <p><kbd>A</kbd><kbd>D</kbd> Steer</p>
+            <p><kbd>Space</kbd> Handbrake</p>
+            <p><kbd>K</kbd> Engine on / off</p>
+            <p><kbd>H</kbd> Horn</p>
+          </div>
+          <div class="c-col"><h4>Gears</h4>
+            <p><kbd>X</kbd><kbd>Z</kbd> Shift up / down</p>
+            <p><kbd>1</kbd>–<kbd>5</kbd> <kbd>R</kbd> <kbd>N</kbd> Pick a gear</p>
+            <p><kbd>M</kbd> Auto / manual</p>
+          </div>
+          <div class="c-col"><h4>Passengers</h4>
+            <p><kbd>E</kbd> Doors</p>
+            <p><kbd>O</kbd> Pack riders (standing)</p>
+            <p><kbd>F</kbd> Call back from break</p>
+          </div>
+          <div class="c-col"><h4>View &amp; game</h4>
+            <p><kbd>C</kbd> Camera</p>
+            <p><kbd>V</kbd> Look around</p>
+            <p><kbd>G</kbd> Radio</p>
+            <p><kbd>I</kbd> Autopilot</p>
+            <p><kbd>P</kbd> Pause</p>
+          </div>
+        </div>
+        <div class="c-foot">Mouse: drag to orbit, wheel to zoom, double-click to reset · <kbd>?</kbd> close</div>
       </div>
       <div id="radio-chip" class="hud-panel hidden"></div>
       <div id="ai-chip" class="hud-panel hidden"></div>
@@ -113,11 +158,12 @@ export class Hud {
     `;
     document.body.appendChild(r);
     this.root = r;
-    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over']) {
+    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over', 'h-key', 'h-key-txt', 'ctx-keys', 'h-help', 'controls']) {
       this.el[id] = r.querySelector('#' + id) as HTMLElement;
     }
     this.needle = r.querySelector('#h-needle') as SVGLineElement;
     this.speedTxt = r.querySelector('#h-kmh') as SVGTextElement;
+    this.fillRect = r.querySelector('#h-fill') as SVGRectElement;
     (r.querySelector('#h-cam') as HTMLElement).addEventListener('click', () => this.onCamera?.());
     (r.querySelector('#h-pause') as HTMLElement).addEventListener('click', () => this.onPause?.());
     this.el['gearbox'].addEventListener('click', () => this.onGearMode?.());
@@ -125,6 +171,45 @@ export class Hud {
     this.el['br-skip'].addEventListener('click', () => this.onSkipBreak?.());
     this.el['h-ai'].addEventListener('click', () => this.onAutopilot?.());
     this.el['h-paxrow'].addEventListener('click', () => this.onOverload?.());
+    this.el['h-help'].addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur();
+      this.toggleControls();
+    });
+    (r.querySelector('#c-close') as HTMLElement).addEventListener('click', () => this.toggleControls(false));
+    this.el['h-key'].addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur(); // keep keyboard focus off the button (Space = handbrake)
+      this.onIgnition?.();
+    });
+  }
+
+  /** Full controls sheet (? key / Controls button). */
+  toggleControls(show?: boolean) {
+    const c = this.el['controls'];
+    const on = show ?? c.classList.contains('hidden');
+    c.classList.toggle('hidden', !on);
+    this.el['h-help'].classList.toggle('on', on);
+  }
+
+  /** The 2-3 controls that matter right now, as key chips. */
+  setContextKeys(list: { keys: string[]; label: string }[]) {
+    const key = list.map((c) => c.keys.join('+') + c.label).join('|');
+    if (key === this.ctxKey) return;
+    this.ctxKey = key;
+    const el = this.el['ctx-keys'];
+    el.innerHTML = '';
+    for (const c of list) {
+      const chip = document.createElement('div');
+      chip.className = 'ck hud-panel';
+      for (const k of c.keys) {
+        const kb = document.createElement('kbd');
+        kb.textContent = k;
+        chip.appendChild(kb);
+      }
+      const t = document.createElement('span');
+      t.textContent = c.label;
+      chip.appendChild(t);
+      el.appendChild(chip);
+    }
   }
 
   /** Now-playing chip (null = radio off). */
@@ -183,15 +268,45 @@ export class Hud {
     this.root.classList.toggle('hidden', !v);
   }
 
-  setStops(fractions: number[]) {
+  /**
+   * Route strip as an elevation profile.
+   * heights: road height (m) sampled evenly along the route, start to end.
+   * stops: each stop after the start, as a route fraction plus its name.
+   */
+  setRoute(heights: number[], stops: { f: number; name: string }[]) {
+    const lo = Math.min(...heights);
+    const hi = Math.max(...heights);
+    const range = Math.max(hi - lo, 120); // flat routes stay flat instead of exaggerating 10 m bumps
+    const mid = (lo + hi) / 2;
+    // keep 4 units of headroom for the bus icon and 3 at the bottom so the line never touches the edge
+    this.profile = heights.map((h) => 0.5 - ((h - mid) / range) * 0.85);
+    const n = this.profile.length;
+    const pts = this.profile.map((y, i) => `${((i / (n - 1)) * 100).toFixed(2)},${(4 + y * 23).toFixed(2)}`);
+    const line = 'M' + pts.join(' L');
+    const area = `${line} L100,30 L0,30 Z`;
+    this.root.querySelector('#h-prof-line')!.setAttribute('d', line);
+    this.root.querySelector('#h-prof-bg')!.setAttribute('d', area);
+    this.root.querySelector('#h-prof-done')!.setAttribute('d', area);
     this.routeDots.forEach((d) => d.remove());
-    this.routeDots = fractions.map((f) => {
+    this.routeDots = stops.map(({ f, name }) => {
       const d = document.createElement('span');
       d.className = 'dot';
+      d.title = name;
       d.style.left = `${f * 100}%`;
+      d.style.top = `${this.profileTop(f)}%`;
       this.el['route'].appendChild(d);
       return d;
     });
+  }
+
+  /** Vertical position (% of strip height) of the profile line at route fraction f. */
+  private profileTop(f: number): number {
+    const p = this.profile;
+    if (p.length < 2) return 50;
+    const x = Math.min(Math.max(f, 0), 1) * (p.length - 1);
+    const i = Math.min(Math.floor(x), p.length - 2);
+    const y = p[i] + (p[i + 1] - p[i]) * (x - i);
+    return ((4 + y * 23) / 30) * 100;
   }
 
   update(dt: number, d: HudData) {
@@ -207,6 +322,13 @@ export class Hud {
     if (this.el['h-gear'].textContent !== d.gear) this.el['h-gear'].textContent = d.gear;
     const mode = d.autoGear ? 'AUTO' : 'MANUAL';
     if (this.el['h-gmode'].textContent !== mode) this.el['h-gmode'].textContent = mode;
+    if (d.engine !== this.engineState) {
+      this.engineState = d.engine;
+      const k = this.el['h-key'];
+      k.classList.remove('off', 'cranking', 'on');
+      k.classList.add(d.engine);
+      this.el['h-key-txt'].textContent = d.engine === 'off' ? 'START' : d.engine === 'cranking' ? '···' : 'STOP';
+    }
     this.el['gearbox'].classList.toggle('manual', !d.autoGear);
     this.acc += dt;
     if (this.acc < 0.08) return;
@@ -241,8 +363,10 @@ export class Hud {
     this.el['h-face'].textContent = d.comfort > 75 ? '😊' : d.comfort > 50 ? '🙂' : d.comfort > 30 ? '😐' : '😣';
     this.el['h-stop'].innerHTML = `${d.nextStopName} <span class="ne" style="opacity:.75">${d.nextStopNe}</span>`;
     this.el['h-dist'].textContent = d.distToStop >= 1000 ? `${(d.distToStop / 1000).toFixed(1)} km` : `${Math.max(0, Math.round(d.distToStop))} m`;
-    this.el['h-fill'].style.width = `${d.progress * 100}%`;
-    this.el['h-busmark'].style.left = `${d.progress * 100}%`;
+    this.fillRect.setAttribute('width', (d.progress * 100).toFixed(2));
+    const bm = this.el['h-busmark'];
+    bm.style.left = `${d.progress * 100}%`;
+    bm.style.top = `${this.profileTop(d.progress)}%`;
     this.routeDots.forEach((dot, k) => dot.classList.toggle('done', k < d.stopsDone));
   }
 

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "lakeside",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vite", "--config", "lakeside/vite.config.mjs"],
+      "port": 5310
+    }
+  ]
+}

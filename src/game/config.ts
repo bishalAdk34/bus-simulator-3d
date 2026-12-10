@@ -15,7 +15,7 @@ export const CONFIG = {
     minRadius: 22, // tightest bend radius (m)
     maxHeadingDeg: 72, // max swing of heading from the main valley direction
     hairpinChance: 0.18, // chance a bend is a near-hairpin
-    maxGrade: 0.1, // 10% steepest climbs/descents
+    maxGrade: 0.12, // 12% steepest climbs/descents
     chunkLength: 100, // world chunk size along road (m)
   },
 
@@ -50,6 +50,13 @@ export const CONFIG = {
     bodyPitchFactor: 0.012,
     hillScrapeDamage: 4, // per second while scraping hill
     collisionDamage: 18,
+    impactThreshold: 2.2, // m/s closing speed before a hit does real damage
+    impactDamage: 0.95, // health per (m/s over the threshold)²: 20 km/h ≈ 10, 40 km/h ≈ 80
+    maxClimbSlope: 0.62, // steepest ground (rise/run) the bus can drive onto (~32°)
+    tipThreshold: 0.66, // sin(side tilt) + lateral g that rolls it over
+    offRoadGrip: 0.62, // cornering grip on dirt / grass vs tarmac
+    offRoadDrag: 0.55, // extra rolling resistance off the road (m/s²)
+    maxOffRoad: 45, // metres from the road before an invisible fence
     scrapeMoneyPerSec: 15,
     brakeHeat: 1, // × heat build-up in the brakes (brake upgrades lower it)
   },
@@ -84,9 +91,9 @@ export const CONFIG = {
   },
 
   camera: {
-    chaseDistance: 15,
-    chaseHeight: 5.5,
-    chaseLookAhead: 6,
+    chaseDistance: 11, // closer behind the bus
+    chaseHeight: 5.2, // slightly steeper angle: see over the roof down the street
+    chaseLookAhead: 14, // aim further up the road so the bus sits lower in frame
     chaseStiffness: 4.0,
     fov: 62,
     cabinFov: 70,
@@ -125,7 +132,7 @@ export const CONFIG = {
     maxTipFraction: 0.35, // tip at 100% comfort
     hornBonus: 10,
     hornWindow: [15, 70] as [number, number], // m before a blind corner
-    capacity: 40,
+    capacity: 30, // seats; the conductor can pack in standing riders on top (overloadMul)
     startPassengers: 12,
     hillScrapePenalty: 0, // per second (money) — health handles it
     edgeFallPenalty: 2000,

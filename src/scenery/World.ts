@@ -6,6 +6,7 @@ import { buildFarTerrain, buildNearTerrain, buildRiver } from './terrain';
 import { waterTexture } from './textures';
 import { activeMap } from '../game/maps';
 import { addGroundDetail } from './groundDetail';
+import { obstacles } from '../game/obstacles';
 
 export interface Chunk {
   index: number;
@@ -37,7 +38,9 @@ export class World {
   group = new THREE.Group();
   decorators: ChunkDecorator[] = [];
   terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  // The far layer runs under the near ribbon where they overlap; on flat maps the
+  // two are under a metre apart and z-fight at distance. Push the far layer back in depth.
+  farMat = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: 4, polygonOffsetUnits: 8 });
   riverMat: THREE.MeshLambertMaterial;
   drawDistance = 650;
   treeDensity = 1;
@@ -47,6 +50,7 @@ export class World {
 
   constructor(private path: RoadPath, scene: THREE.Scene) {
     scene.add(this.group);
+    obstacles.clearAll();
     addGroundDetail(this.terrainMat, 1);
     addGroundDetail(this.farMat, 0.8, true);
     this.waterTex = waterTexture().clone();
@@ -79,6 +83,7 @@ export class World {
     const p = this.path;
     const list: (() => void)[] = [
       () => {
+        obstacles.clearChunk(c.index);
         const road = new THREE.Mesh(buildRoadGeometry(p, c.i0, c.i1), roadMaterial());
         road.receiveShadow = true;
         road.name = 'road';
@@ -94,7 +99,15 @@ export class World {
         c.far.add(far, river);
       },
     ];
-    for (const d of this.decorators) list.push(() => d(p, c));
+    for (const d of this.decorators)
+      list.push(() => {
+        obstacles.current = c.index; // houses / trees register as solid while placed
+        try {
+          d(p, c);
+        } finally {
+          obstacles.current = -1;
+        }
+      });
     list.push(() => {
       this.applyQualityToChunk(c);
       this.retain(c);
@@ -166,6 +179,7 @@ export class World {
     }
     c.res = undefined;
     c.built = false;
+    obstacles.clearChunk(c.index);
   }
 
   update(dt: number, camPos: THREE.Vector3, busS: number) {
@@ -210,6 +224,7 @@ export class World {
   setQuality(drawDistance: number, treeDensity: number, shadows: boolean) {
     this.drawDistance = drawDistance;
     this.treeDensity = treeDensity;
+    obstacles.density = treeDensity;
     this.shadows = shadows;
     for (const c of this.chunks) if (c.built) this.applyQualityToChunk(c);
   }

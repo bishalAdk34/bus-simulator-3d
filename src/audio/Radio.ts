@@ -1,19 +1,29 @@
 import type { AudioEngine } from './AudioEngine';
+import type { StoredSong } from './songStore';
 
 /**
  * The bus stereo. Stations:
  *   Off → "Bus FM" (built-in synth: madal + bansuri over a drone) → your songs.
  *
- * Your songs: drop .mp3 / .ogg / .m4a files into src/assets/music/ and restart
- * `npm run dev`. They are picked up automatically (and bundled by `npm run build`).
+ * Your songs come from two places:
+ *  - added in the game (Settings → My songs, or dropped onto the window), kept in
+ *    the browser (see songStore.ts) and handed over with setUserSongs();
+ *  - .mp3 / .ogg / .m4a files in src/assets/music/, bundled at build time.
  *
  * Everything goes through a small "bus speaker" chain (band-limited, slightly
  * overdriven) that is clear in the cabin and muffled from the chase camera.
  */
-const TRACKS: { name: string; url: string }[] = Object.entries(
+interface Track {
+  key: string; // stable identity, to keep playing the same song when the list changes
+  name: string;
+  url: string;
+}
+
+const BUNDLED: Track[] = Object.entries(
   import.meta.glob('../assets/music/*.{mp3,ogg,m4a,wav}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>,
 )
   .map(([path, url]) => ({
+    key: `b:${path}`,
     name: decodeURIComponent(path.split('/').pop()!.replace(/\.[^.]+$/, '')).replace(/[_-]+/g, ' '),
     url,
   }))
@@ -35,7 +45,9 @@ const D: [number, number][] = [[5, 2], [6, 1], [5, 1], [4, 2], [-1, 2], [4, 1], 
 const MELODY = [...A, ...B, ...C, ...B, ...A, ...D, ...C, ...B];
 
 export class Radio {
-  station = -1; // -1 off, 0 Bus FM, 1.. = TRACKS[station - 1]
+  station = -1; // -1 off, 0 Bus FM, 1.. = tracks[station - 1]
+  private tracks: Track[] = [...BUNDLED];
+  private userUrls = new Map<string, string>();
   private input: GainNode | null = null;
   private out: GainNode | null = null;
   private muffle: BiquadFilterNode | null = null;
@@ -53,8 +65,41 @@ export class Radio {
 
   constructor(private audio: AudioEngine) {}
 
-  static get trackCount() {
-    return TRACKS.length;
+  get trackCount() {
+    return this.tracks.length;
+  }
+
+  /** Jump straight to a song added in the game. Returns the new label. */
+  playUserSong(id: string): string | null {
+    const k = this.tracks.findIndex((t) => t.key === `u:${id}`);
+    if (k < 0) return this.label;
+    this.setStation(k + 1);
+    return this.label;
+  }
+
+  /** Replace the in-game songs (from songStore). Keeps the current song playing if it is still there. */
+  setUserSongs(songs: StoredSong[]) {
+    const cur = this.station > 0 ? this.tracks[this.station - 1]?.key : null;
+    // reuse the blob URL of songs that stay (the playing one must not lose its source)
+    const keep = new Map<string, string>();
+    const user: Track[] = songs.map((sg) => {
+      const key = `u:${sg.id}`;
+      const url = this.userUrls.get(key) ?? URL.createObjectURL(sg.blob);
+      keep.set(key, url);
+      return { key, name: sg.name, url };
+    });
+    for (const [k, u] of this.userUrls) if (!keep.has(k)) URL.revokeObjectURL(u);
+    this.userUrls = keep;
+    this.tracks = [...user, ...BUNDLED];
+    if (cur == null) return;
+    const k = this.tracks.findIndex((t) => t.key === cur);
+    if (k >= 0) {
+      this.station = k + 1; // same song, maybe at a new position
+    } else {
+      // the playing song was removed: go to the next one, or Bus FM if none are left
+      this.station = this.tracks.length ? Math.min(this.station, this.tracks.length) : 0;
+      if (this.input) this.apply();
+    }
   }
 
   get on() {
@@ -64,7 +109,7 @@ export class Radio {
   get label(): string | null {
     if (this.station < 0) return null;
     if (this.station === 0) return 'Bus FM · मादल र बाँसुरी';
-    return TRACKS[this.station - 1]?.name ?? null;
+    return this.tracks[this.station - 1]?.name ?? null;
   }
 
   private ensure(): boolean {
@@ -99,7 +144,7 @@ export class Radio {
   /** Off → Bus FM → track 1 → … → Off. Returns the new label (null = off). */
   cycle(): string | null {
     if (!this.ensure()) return null;
-    const n = TRACKS.length;
+    const n = this.tracks.length;
     this.station = this.station + 1 > n ? -1 : this.station + 1;
     this.apply();
     return this.label;
@@ -107,7 +152,7 @@ export class Radio {
 
   setStation(st: number) {
     if (!this.ensure()) return;
-    this.station = Math.max(-1, Math.min(TRACKS.length, st));
+    this.station = Math.max(-1, Math.min(this.tracks.length, st));
     this.apply();
   }
 
@@ -123,14 +168,14 @@ export class Radio {
       this.melLeft = 0;
       this.startDrone();
     } else if (this.station > 0) {
-      const t = TRACKS[this.station - 1];
+      const t = this.tracks[this.station - 1];
       if (!this.el) {
         this.el = new Audio();
         this.el.crossOrigin = 'anonymous';
         this.el.addEventListener('ended', () => {
           // next song (stay on your playlist; wrap around)
           if (this.station > 0) {
-            this.station = (this.station % TRACKS.length) + 1;
+            this.station = (this.station % this.tracks.length) + 1;
             this.apply();
             this.onTrackEnd?.();
           }

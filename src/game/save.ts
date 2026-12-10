@@ -1,3 +1,4 @@
+import type { HornId } from '../audio/AudioEngine';
 import type { Quality } from './config';
 import type { BusId } from '../bus/busTypes';
 import type { MapId } from './maps';
@@ -19,6 +20,7 @@ export interface Settings {
   route: string; // real route id (routes.ts) or a practice landscape id
   musicVolume: number;
   voice: boolean; // conductor speaks (text-to-speech / recorded clips)
+  horn: HornId; // recorded horn (src/assets/horns) or the synth one
 }
 
 export interface Progress {
@@ -82,6 +84,7 @@ export function loadSettings(): Settings {
     route: DEFAULT_ROUTE,
     musicVolume: 0.7,
     voice: true,
+    horn: 'air',
   };
   const s = read<Settings>(SETTINGS_KEY);
   const out = { ...def, ...(s ?? {}) };
