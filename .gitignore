@@ -6,4 +6,6 @@ src/assets/music/*
 !src/assets/music/README.txt
 # reference photos for real-place landmarks (not shipped)
 refs/
-out
+
+# rendered video and making-of stills
+out/
