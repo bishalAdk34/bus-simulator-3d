@@ -73,6 +73,11 @@ interface RunStats {
   lastBreakIdx: number; // stop index of the last tea / khana break taken
   musicAskedAt: number; // run time a passenger asked for music
   leftBehind: number;
+  fuelCost: number;
+  tyreT: number; // seconds the conductor has spent on the current flat
+  emptyT: number; // seconds stood still with a dry tank
+  fuelWarned: boolean;
+  pumpToast: number; // stop index we last announced a pump at
 }
 
 export class Game {
@@ -115,6 +120,7 @@ export class Game {
   debugCam = false;
   private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
   private daily: string | null = null; // YYYY-MM-DD when this page is the daily challenge
+  private pumps = new Set<number>(); // stop indices with a petrol pump
 
   constructor(container: HTMLElement) {
     this.settings = loadSettings();
@@ -155,6 +161,7 @@ export class Game {
     this.hazards = new Hazards(this.path);
     this.traffic = new Traffic(this.path, this.scene);
     this.autopilot = new Autopilot(this.path, this.stops, this.traffic);
+    this.autopilot.holdAtStop = () => this.atPump && this.bus.fuel < 0.97;
     this.dust = new DustFx(this.scene);
     this.dust.enabled = activeMap().surface === 'gravel';
     this.rig = new CameraRig(this.camera, this.path);
@@ -375,6 +382,11 @@ export class Game {
       lastBreakIdx: -1,
       musicAskedAt: -1e9,
       leftBehind: 0,
+      fuelCost: 0,
+      tyreT: 0,
+      emptyT: 0,
+      fuelWarned: false,
+      pumpToast: -1,
     };
     this.calledApproach = -1;
   }
@@ -400,7 +412,7 @@ export class Game {
   }
 
   private get money() {
-    return this.run.fares + this.run.tips + this.run.hornBonus - this.run.penalties;
+    return this.run.fares + this.run.tips + this.run.hornBonus - this.run.penalties - this.run.fuelCost;
   }
 
   private toMenu() {
@@ -466,6 +478,9 @@ export class Game {
     this.bus.reset(this.path.stops[0].s + 10);
     this.jumpToStopFromUrl();
     this.bus.health = wearOf(this.progress, this.bus.typeId); // damage carries over until you pay for repairs
+    this.bus.fuel = 1;
+    this.bus.tankRange = Math.max(CONFIG.mechanics.tankMinRange, this.path.length * CONFIG.mechanics.tankRangeFrac);
+    this.pumps = this.pumpStops();
     this.hazards.reset(this.bus.s);
     this.rig.mode = 'chase';
     this.rig.snap(this.bus);
@@ -652,6 +667,7 @@ export class Game {
       tips: r.tips,
       hornBonus: r.hornBonus,
       penalties: r.penalties,
+      fuelCost: r.fuelCost,
       passengersCarried: this.stops.carried,
       avgComfort: avg,
       timeSec: r.time,
@@ -788,6 +804,12 @@ export class Game {
         run.penalties += 40;
         this.audio.crash(Math.min(1, e.impact / 6));
         this.hud.toast('Bang! −रु 40', 'bad');
+      } else if (e.type === 'overheat') {
+        this.conductor.say('overheat', {}, { prio: 4, cooldown: 30 });
+        this.hud.toast('🌡 Engine overheating! Power cut. Ease off or stop to let it cool', 'bad', 3500);
+      } else if (e.type === 'fuelEmpty') {
+        this.conductor.say('fuelEmpty', {}, { prio: 5 });
+        this.hud.toast('⛽ Out of fuel! Stop and wait: a jeep will bring a jerrycan', 'bad', 4000);
       } else if (e.type === 'fall') {
         run.fell = true;
         this.audio.crash(1);
@@ -838,6 +860,7 @@ export class Game {
         this.audio.crash(0.25 + 0.4 * e.severity);
         this.conductor.say('bump', {}, { cooldown: 10 });
         this.hud.toast('Thud! Speed breaker: passengers flew out of their seats', 'bad', 2200);
+        if (e.severity > 0.5 && Math.random() < CONFIG.mechanics.punctureBreakerChance) this.onPuncture();
       } else if (e.type === 'crowd') {
         run.comfort -= 4;
         this.hud.toast('People on the road! Slow down and honk', 'bad', 2200);
@@ -866,6 +889,10 @@ export class Game {
         if (e.stop.break) this.skippedMeal(e.stop.name);
         this.announceLeg(e.index);
       } else if (e.type === 'arrive') {
+        if (this.pumps.has(this.stops.next) && run.pumpToast !== this.stops.next && bus.fuel < 0.95) {
+          run.pumpToast = this.stops.next;
+          this.hud.toast('⛽ Petrol pump here: wait in the stop box to fill up', 'info', 3500);
+        }
         if (!e.stop.break && e.stop.kind !== 'end') this.conductor.say('arrive', { place: e.stop }, { prio: 3 });
       } else if (e.type === 'boarded') {
         this.conductor.say('boarding', {}, { cooldown: 40 });
@@ -891,6 +918,8 @@ export class Game {
         return;
       }
     }
+
+    this.updateMechanics(dt);
 
     // passenger comfort
     const fwd = bus.speed > 0.5;
@@ -965,9 +994,12 @@ export class Game {
       rpm: bus.rpm,
       clock: this.clockText(now),
       hunger: run.hunger,
+      fuel: bus.fuel,
+      brakeTemp: bus.brakeTemp,
+      engineTemp: bus.engineTemp,
     });
     if (this.autopilot.on) this.hud.setAutopilot(this.autopilot.status);
-    const pr = this.stops.promptText(bus, this.mobile);
+    const pr = this.mechPrompt() ?? this.stops.promptText(bus, this.mobile);
     // on phones the break panel already says it; only keep warnings
     if (pr && this.mobile && pr.ok && this.stops.breakInfo) this.hud.prompt(null);
     else if (pr) this.hud.prompt(pr.text, pr.ok);
@@ -1072,6 +1104,106 @@ export class Game {
     setTimeout(() => {
       if (this.state === 'playing') this.hud.toast(`${leg.titleNe} · ${leg.title}`, 'info', 5000);
     }, 1800);
+  }
+
+  /** Stops with a petrol pump: the hotel stops and the town nearest the middle of the route. */
+  private pumpStops(): Set<number> {
+    const st = this.path.stops;
+    const set = new Set<number>();
+    st.forEach((x, k) => k > 0 && k < st.length - 1 && x.break && set.add(k));
+    let mid = -1;
+    let best = 1e9;
+    st.forEach((x, k) => {
+      if (k === 0 || k === st.length - 1) return;
+      const d = Math.abs(x.s - this.path.length / 2);
+      if (d < best) {
+        best = d;
+        mid = k;
+      }
+    });
+    if (mid > 0) set.add(mid);
+    return set;
+  }
+
+  private onPuncture() {
+    if (!this.bus.puncture()) return;
+    this.run.tyreT = 0;
+    this.audio.crash(0.5);
+    this.conductor.say('puncture', {}, { prio: 5 });
+    this.hud.toast('💥 Puncture! The bus pulls to one side. Stop so the conductor can change the tyre', 'bad', 4000);
+  }
+
+  /** Brake fade warnings, refuelling, punctures and the empty-tank rescue. */
+  private updateMechanics(dt: number) {
+    const bus = this.bus;
+    const run = this.run;
+    const M = CONFIG.mechanics;
+    const stopped = Math.abs(bus.speed) < 0.5;
+    if (bus.brakeTemp > M.brakeFadeStart) this.conductor.say('brakeHot', {}, { prio: 4, cooldown: 35 });
+    // rough road at speed can cut a tyre
+    const rough = this.path.roughAt(bus.s);
+    if (rough > 0.05 && bus.kmh > 35 && Math.random() < M.punctureRoughRate * rough * dt) this.onPuncture();
+    if (bus.flat) {
+      if (bus.kmh > M.flatMaxKmh) {
+        run.comfort -= 6 * dt;
+        bus.health -= 1.5 * dt;
+      }
+      if (stopped) {
+        run.tyreT += dt;
+        if (run.tyreT >= M.tyreChangeSec) {
+          bus.flat = 0;
+          run.tyreT = 0;
+          run.extraMin += M.tyreChangeMin;
+          this.conductor.say('tyreDone', {}, { prio: 4 });
+          this.audio.slap(2);
+          this.hud.toast(`🔧 New tyre on (+${M.tyreChangeMin} min)`, 'good', 2500);
+        }
+      }
+    }
+    // fuel: low warning, pumps, rescue
+    if (bus.fuel < 0.18 && !run.fuelWarned) {
+      run.fuelWarned = true;
+      this.conductor.say('fuelLow', {}, { prio: 3 });
+      this.hud.toast('⛽ Fuel low: fill up at the next ⛽ stop', 'bad', 3000);
+    }
+    if (bus.fuel > 0.3) run.fuelWarned = false;
+    if (stopped && this.atPump && bus.fuel < 0.999) {
+      if (bus.fuel < 0.9) this.conductor.say('refuel', {}, { cooldown: 90 });
+      const add = Math.min(1 - bus.fuel, M.refuelPerSec * dt);
+      bus.fuel += add;
+      run.fuelCost += add * M.fuelPrice;
+      run.extraMin += add * 15; // ~15 clock minutes for a full tank
+    }
+    if (bus.fuel <= 0 && stopped) {
+      run.emptyT += dt;
+      if (run.emptyT > M.emptyRescueSec) {
+        run.emptyT = 0;
+        bus.fuel = M.rescueFuel;
+        run.fuelCost += M.rescueCost;
+        run.extraMin += 30;
+        this.hud.toast(`🚙 A jeep brought a jerrycan: −${rupees(M.rescueCost)}, +30 min`, 'bad', 3500);
+      }
+    } else run.emptyT = 0;
+  }
+
+  /** Bus is beside a petrol pump (a pump stop's box, served or not). */
+  private get atPump(): boolean {
+    for (const k of this.pumps) if (Math.abs(this.path.stops[k].s - this.bus.s) < CONFIG.gameplay.stopZoneLength) return true;
+    return false;
+  }
+
+  /** HUD prompt for mechanical jobs in progress (beats the stop prompt). */
+  private mechPrompt(): { text: string; ok: boolean } | null {
+    const bus = this.bus;
+    const M = CONFIG.mechanics;
+    if (bus.flat) {
+      if (Math.abs(bus.speed) < 0.5) return { text: `🔧 Conductor changing the tyre… ${Math.round((this.run.tyreT / M.tyreChangeSec) * 100)}%`, ok: true };
+      return { text: '💥 Flat tyre! Stop so the conductor can change it', ok: false };
+    }
+    if (bus.fuel <= 0) return { text: Math.abs(bus.speed) < 0.5 ? '⛽ Waiting for a jerrycan…' : '⛽ Out of fuel: coast to a stop', ok: false };
+    if (Math.abs(bus.speed) < 0.5 && this.atPump && bus.fuel < 0.999)
+      return { text: `⛽ Filling up… ${Math.round(bus.fuel * 100)}%`, ok: true };
+    return null;
   }
 
   private checkHornBonus() {

@@ -137,6 +137,41 @@ const LINES: Record<string, LineDef> = {
     who: 'conductor',
     v: [['{dest} आइपुग्यो! सबै झर्नुस्, सामान नबिर्सनुस्!', '{destR} aaipugyo! Sabai jharnus, saman nabirsanus!']],
   },
+  // ---- wear and tear ----
+  brakeHot: {
+    who: 'conductor',
+    v: [
+      ['दाइ, ब्रेक तातियो! गियर घटाउनुस्!', 'Dai, brake tatiyo! Gear ghataunus!'],
+      ['ब्रेकबाट धुवाँ आयो! सानो गियरमा ओरालो झर्नुस्!', 'Brake bata dhuwa aayo! Sano gear ma oralo jharnus!'],
+    ],
+  },
+  overheat: {
+    who: 'conductor',
+    v: [['इन्जिन तातियो दाइ! अलि रोकेर सेलाउनुस्!', 'Engine tatiyo dai! Ali roker selaunus!']],
+  },
+  puncture: {
+    who: 'conductor',
+    v: [
+      ['टायर पङ्चर भयो! साइडमा रोक्नुस्, म फेर्छु!', 'Tyre puncture bhayo! Side ma roknus, ma pherchhu!'],
+      ['ढ्याक! चक्का पङ्चर! रोक्नुस् दाइ!', 'Dhyak! Chakka puncture! Roknus dai!'],
+    ],
+  },
+  tyreDone: {
+    who: 'conductor',
+    v: [['टायर फेरियो! ल जाम!', 'Tyre pheriyo! La jaam!']],
+  },
+  fuelLow: {
+    who: 'conductor',
+    v: [['तेल कम छ दाइ, अर्को पम्पमा हाल्नुपर्छ!', 'Tel kam chha dai, arko pump ma halnuparchha!']],
+  },
+  fuelEmpty: {
+    who: 'conductor',
+    v: [['ओहो, तेल सकियो! जीपवालालाई ग्यालेन ल्याउन भन्छु!', 'Oho, tel sakiyo! Jeep-wala lai gallon lyauna bhanchhu!']],
+  },
+  refuel: {
+    who: 'conductor',
+    v: [['ट्याङ्की भरिदिनुस् है, फुल!', 'Tanki bharidinus hai, full!']],
+  },
 };
 
 export type LineId = keyof typeof LINES;

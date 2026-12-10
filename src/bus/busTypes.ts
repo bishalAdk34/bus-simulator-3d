@@ -507,6 +507,7 @@ export function applyBusType(id: BusId, up: Upgrades = noUpgrades()): BusType {
   const m = upgradeMuls(up);
   CONFIG.bus.brakeDecel *= m.brakeDecel;
   CONFIG.bus.engineAccel *= m.engineAccel;
+  CONFIG.bus.brakeHeat *= m.brakeFade;
   CONFIG.bus.height = t.look.lowerH + t.look.upperH + 0.62;
   CONFIG.gameplay.capacity = t.capacity;
   CONFIG.gameplay.maxTipFraction = BASE_TIP * t.tipMul;

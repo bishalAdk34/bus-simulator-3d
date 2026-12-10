@@ -51,6 +51,36 @@ export const CONFIG = {
     hillScrapeDamage: 4, // per second while scraping hill
     collisionDamage: 18,
     scrapeMoneyPerSec: 15,
+    brakeHeat: 1, // × heat build-up in the brakes (brake upgrades lower it)
+  },
+
+  // wear and tear on the road: brake fade, engine heat, fuel, punctures
+  mechanics: {
+    brakeHeatRate: 0.0012, // heat per (m/s² of braking × m/s) per second
+    brakeCoolRate: 0.012, // fraction of heat lost per second (more with airflow)
+    brakeFadeStart: 0.6, // brakes start fading above this temperature (0..1)
+    brakeFadeMin: 0.45, // braking force left when fully cooked
+    engineHeatRate: 0.06, // heat per second at full throttle on a 10% climb
+    engineLugHeat: 3, // × when lugging a high gear at low revs
+    engineCoolRate: 0.012,
+    engineOverheat: 0.92, // power is cut above this…
+    engineRecover: 0.6, // …until it cools below this
+    overheatPower: 0.5,
+    tankRangeFrac: 0.6, // a full tank covers this fraction of a real route (min 8 km)
+    tankMinRange: 8000, // m
+    idleBurn: 0.25, // fuel used standing still, as a fraction of cruising burn per second-equivalent
+    refuelPerSec: 0.14, // tank fraction pumped per second at a petrol pump
+    fuelPrice: 2600, // रु for a full tank
+    emptyRescueSec: 10, // stand still this long with an empty tank and a jeep brings a jerrycan
+    rescueFuel: 0.18,
+    rescueCost: 1200,
+    punctureBreakerChance: 0.35, // per hard speed-breaker hit (severity > 0.5)
+    punctureRoughRate: 0.004, // per second on rough road above 35 km/h (× roughness)
+    tyreChangeSec: 12, // real seconds the conductor takes
+    tyreChangeMin: 20, // clock minutes it costs
+    flatPull: 0.1, // steering pull with a flat
+    flatDrag: 0.5, // m/s² extra rolling resistance
+    flatMaxKmh: 25, // the rim screams above this: comfort and damage
   },
 
   camera: {

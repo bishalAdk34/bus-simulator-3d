@@ -18,7 +18,9 @@ export type BusEvent =
   | { type: 'scrape'; amount: number }
   | { type: 'wallHit'; impact: number }
   | { type: 'fall' }
-  | { type: 'crashed' };
+  | { type: 'crashed' }
+  | { type: 'overheat' }
+  | { type: 'fuelEmpty' };
 
 /**
  * Simple custom bus physics: kinematic bicycle model + grade gravity +
@@ -70,6 +72,21 @@ export class Bus {
 
   typeId: BusId;
 
+  // ---- wear and tear (CONFIG.mechanics) ----
+  /** brake temperature 0..1; above brakeFadeStart the brakes fade */
+  brakeTemp = 0;
+  /** engine temperature 0..1 */
+  engineTemp = 0.3;
+  overheated = false;
+  /** fuel 0..1 of the tank */
+  fuel = 1;
+  /** metres a full tank lasts (set per route by the game) */
+  tankRange = 15000;
+  /** -1 / 1 = side of a flat tyre, 0 = none */
+  flat = 0;
+  /** weather grip multiplier (rain); set by the game */
+  grip = 1;
+
   constructor(private path: RoadPath, id: BusId = 'pahadi', up?: Upgrades) {
     this.typeId = id;
     applyBusType(id, up);
@@ -110,6 +127,10 @@ export class Bus {
     this.gear = 1;
     this.rpm = 0.18;
     this.shiftT = this.autoCool = 0;
+    this.brakeTemp = 0;
+    this.engineTemp = 0.3;
+    this.overheated = false;
+    this.flat = 0;
     this.model.root.rotation.set(0, 0, 0);
     this.model.pitch.rotation.set(0, 0, 0);
     this.syncModel(0);
@@ -157,7 +178,7 @@ export class Bus {
   }
 
   /** Automatic box: shift on revs, kick down for hills / hard throttle. */
-  private autoShift(v: number, throttle: number, dt: number) {
+  private autoShift(v: number, throttle: number, dt: number, slope = 0) {
     const B = CONFIG.bus;
     this.autoCool = Math.max(0, this.autoCool - dt);
     const g = this.gear;
@@ -168,6 +189,8 @@ export class Bus {
     else if (g > 1 && r < B.autoDownRpm) to = g - 1;
     // kick-down: flooring it while slowing (a climb) drops a gear if it fits under the redline
     else if (g > 1 && throttle > 0.9 && this.longAccel < 0.15 && v / this.gearTopSpeed(g - 1) < 0.72) to = g - 1;
+    // hill-descent mode: off the gas on a steep downhill, hold a lower gear so the engine brakes (saves the brakes)
+    else if (g > 2 && throttle === 0 && slope < -0.045 && v / this.gearTopSpeed(g - 1) < 0.85) to = g - 1;
     if (to !== g) {
       this.selectGear(to);
       this.autoCool = 1.0;
@@ -180,7 +203,10 @@ export class Bus {
     if (this.state === 'falling') return this.updateFall(dt);
     if (this.state === 'crashed') return;
     const B = CONFIG.bus;
+    const M = CONFIG.mechanics;
     const p = this.path;
+    if (this.flat) input = { ...input, steer: input.steer + this.flat * M.flatPull }; // a flat pulls the bus to one side
+    if (this.fuel <= 0) input = { ...input, throttle: 0 }; // dry tank: the engine dies
 
     // ---- steering (heavy, rate-limited) ----
     const v = this.speed;
@@ -202,6 +228,9 @@ export class Bus {
 
     let a = gravityA;
     let resist = B.rollingResist + B.airDrag * v * v; // opposes motion
+    if (this.flat) resist += M.flatDrag;
+    const brakeDecel = B.brakeDecel * this.brakeFade * (0.6 + 0.4 * this.grip);
+    let braking = 0; // m/s² of service brake applied this step (heats the brakes)
 
     // ---- gearbox ----
     let pedal = input.throttle; // what drives the engine
@@ -213,13 +242,15 @@ export class Bus {
       } else if (this.gear === -1) {
         if (input.throttle > 0 && v >= -0.3) this.selectGear(1, true);
         else if (input.throttle > 0) {
-          resist += B.brakeDecel * input.throttle; // gas while rolling back = brake
+          resist += brakeDecel * input.throttle; // gas while rolling back = brake
+          braking += brakeDecel * input.throttle;
           pedal = 0;
         }
       } else if (this.gear === 0 && input.throttle > 0) this.selectGear(1, true);
-      if (input.brake > 0 && v > 0.4) resist += B.brakeDecel * input.brake;
-    } else if (input.brake > 0 && Math.abs(v) > 0.05) resist += B.brakeDecel * input.brake;
-    if (this.autoGear) this.autoShift(v, input.throttle, dt);
+      if (input.brake > 0 && v > 0.4) braking += brakeDecel * input.brake;
+    } else if (input.brake > 0 && Math.abs(v) > 0.05) braking += brakeDecel * input.brake;
+    resist += braking;
+    if (this.autoGear) this.autoShift(v, input.throttle, dt, slope);
     this.shiftT = Math.max(0, this.shiftT - dt);
 
     const g = this.gear;
@@ -238,7 +269,7 @@ export class Bus {
           let tc = 0.8 + 0.2 * Math.min(1, r / 0.6); // torque curve
           if (g >= 2 && r < 0.3) tc *= 0.25 + 2.5 * r; // lugging a high gear at low revs
           const torque = g > 0 ? B.gearTorque[g - 1] : 0.6;
-          a += dir * pedal * B.engineAccel * torque * tc;
+          a += dir * pedal * B.engineAccel * torque * tc * (this.overheated ? M.overheatPower : 1);
         }
         if (vd > 0.3) {
           // engine braking off-throttle (stronger in low gears), and hard when over-revving
@@ -249,6 +280,7 @@ export class Bus {
       }
     }
     if (input.handbrake) resist += B.handbrakeDecel;
+    this.updateWear(dt, braking, pedal, slope, av);
 
     let nv = v + a * dt;
     // resistive forces push toward zero but never through it
@@ -259,7 +291,7 @@ export class Bus {
     // ---- lateral ----
     let yaw = (nv * Math.tan(this.steer)) / B.wheelBase;
     let lat = nv * yaw;
-    const maxLat = B.maxLateralAccel * (input.handbrake ? 0.6 : 1);
+    const maxLat = B.maxLateralAccel * (input.handbrake ? 0.6 : 1) * this.grip;
     if (Math.abs(lat) > maxLat && Math.abs(nv) > 0.5) {
       // understeer: yaw limited, tyres scrub speed
       yaw = (Math.sign(yaw) * maxLat) / Math.abs(nv);
@@ -295,6 +327,46 @@ export class Bus {
     this.doorT = damp(this.doorT, this.doorsOpen ? 1 : 0, 6, dt);
     this.wheelSpin -= (nv * dt) / B.wheelRadius;
     this.syncModel(dt);
+  }
+
+  /** Braking force left after heat (1 = cold brakes). */
+  get brakeFade(): number {
+    const M = CONFIG.mechanics;
+    if (this.brakeTemp <= M.brakeFadeStart) return 1;
+    const f = (this.brakeTemp - M.brakeFadeStart) / (1 - M.brakeFadeStart);
+    return 1 - (1 - M.brakeFadeMin) * Math.min(1, f);
+  }
+
+  /** Brake and engine temperature, fuel burn. */
+  private updateWear(dt: number, braking: number, pedal: number, slope: number, av: number) {
+    const M = CONFIG.mechanics;
+    const B = CONFIG.bus;
+    const air = 0.4 + av / 15; // airflow cools
+    this.brakeTemp += (braking * av * M.brakeHeatRate * B.brakeHeat - this.brakeTemp * M.brakeCoolRate * air) * dt;
+    this.brakeTemp = clamp(this.brakeTemp, 0, 1);
+    // engine: works hard on climbs, much harder lugging a high gear at low revs
+    const r = this.gear > 0 ? Math.max(0, this.speed) / this.gearTopSpeed(this.gear) : 0;
+    const lug = this.gear >= 2 && r < 0.35 && pedal > 0.5 ? M.engineLugHeat : 1;
+    const load = pedal * Math.max(0, slope) * 10; // 1 = full throttle on a 10% climb
+    this.engineTemp += (load * lug * M.engineHeatRate - Math.max(0, this.engineTemp - 0.3) * M.engineCoolRate * (1 + air)) * dt;
+    this.engineTemp = clamp(this.engineTemp, 0.3, 1);
+    if (!this.overheated && this.engineTemp > M.engineOverheat) {
+      this.overheated = true;
+      this.events.push({ type: 'overheat' });
+    } else if (this.overheated && this.engineTemp < M.engineRecover) this.overheated = false;
+    // fuel: per metre driven (more with the pedal down), plus a trickle at idle
+    if (this.fuel > 0) {
+      const burn = (av * (0.6 + 0.8 * pedal * Math.max(0.3, this.rpm)) + M.idleBurn) / this.tankRange;
+      this.fuel = Math.max(0, this.fuel - burn * dt);
+      if (this.fuel <= 0) this.events.push({ type: 'fuelEmpty' });
+    }
+  }
+
+  /** A tyre goes. */
+  puncture(): boolean {
+    if (this.flat || this.state !== 'driving') return false;
+    this.flat = Math.random() < 0.5 ? -1 : 1;
+    return true;
   }
 
   private projectToRoad() {

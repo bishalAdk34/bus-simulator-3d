@@ -18,6 +18,9 @@ export interface HudData {
   rpm: number; // 0..~1.3 of redline
   clock: string; // "9:40 AM"
   hunger: number; // 0..100
+  fuel: number; // 0..1
+  brakeTemp: number; // 0..1
+  engineTemp: number; // 0.3..1
 }
 
 export interface BreakHud {
@@ -56,6 +59,9 @@ export class Hud {
         <div class="stat"><span class="ico">🔧</span><div class="bar"><i id="h-health"></i></div></div>
         <div class="stat"><span class="ico">🕖</span><span id="h-clock">7:00 AM</span></div>
         <div class="stat" title="Hunger: stop at a hotel for tea / khana"><span class="ico">🍛</span><div class="bar"><i id="h-hunger"></i></div></div>
+        <div class="stat" title="Fuel: fill up at a ⛽ stop"><span class="ico">⛽</span><div class="bar"><i id="h-fuel"></i></div></div>
+        <div class="stat" id="h-brakes-row" title="Brake temperature: use low gears downhill so they don't fade"><span class="ico">🛑</span><div class="bar"><i id="h-brakes"></i></div></div>
+        <div class="stat" title="Engine temperature: don't lug a high gear uphill"><span class="ico">🌡</span><div class="bar"><i id="h-engine"></i></div></div>
       </div>
       <div id="hud-top" class="hud-panel">
         <div id="next-stop">Next: <span id="h-stop">—</span><span class="dist" id="h-dist"></span></div>
@@ -104,7 +110,7 @@ export class Hud {
     `;
     document.body.appendChild(r);
     this.root = r;
-    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip']) {
+    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row']) {
       this.el[id] = r.querySelector('#' + id) as HTMLElement;
     }
     this.needle = r.querySelector('#h-needle') as SVGLineElement;
@@ -207,6 +213,16 @@ export class Hud {
     const hu = this.el['h-hunger'];
     hu.style.width = `${Math.max(3, Math.min(100, d.hunger))}%`;
     hu.style.background = d.hunger < 50 ? 'var(--leaf)' : d.hunger < 75 ? 'var(--marigold)' : 'var(--crimson)';
+    const gauge = (id: string, f: number, warn: number, bad: number, invert = false) => {
+      const e = this.el[id];
+      e.style.width = `${Math.max(3, Math.min(100, f * 100))}%`;
+      const v = invert ? 1 - f : f;
+      e.style.background = v < warn ? 'var(--leaf)' : v < bad ? 'var(--marigold)' : 'var(--crimson)';
+    };
+    gauge('h-fuel', d.fuel, 0.75, 0.88, true);
+    gauge('h-brakes', d.brakeTemp, 0.45, 0.6);
+    gauge('h-engine', (d.engineTemp - 0.3) / 0.7, 0.6, 0.85);
+    this.el['h-brakes-row'].classList.toggle('alarm', d.brakeTemp > 0.6);
     this.el['h-pax'].textContent = String(d.passengers);
     this.el['h-cap'].textContent = '/' + d.capacity;
     const h = this.el['h-health'];

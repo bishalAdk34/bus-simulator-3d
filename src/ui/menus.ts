@@ -33,6 +33,7 @@ export interface RunSummary {
   tips: number;
   hornBonus: number;
   penalties: number;
+  fuelCost?: number;
   passengersCarried: number;
   avgComfort: number;
   timeSec: number;
@@ -204,6 +205,8 @@ export class Menus {
           <p>📯 <b>Horn</b> before blind corners (yellow HORN signs): you earn a small bonus, the way real drivers do on hill roads.</p>
           <p>😊 <b>Comfort:</b> hard braking, fast corners and bumps upset passengers. Happy passengers tip more.</p>
           <p>⚙ <b>Gears:</b> automatic by default. Switch to manual in Settings, ${this.mobile ? 'by tapping the gear display, then shift with ▲ ▼' : 'with M or by pressing X / Z (up / down), 1–5, R reverse, N neutral'}. Low gears pull hard up steep ukalo and hold the bus back on descents (engine braking). Higher gears go faster but lug at low speed. Watch the rev bar: red means the redline.</p>
+          <p>🛑 <b>Brakes get hot:</b> ride them all the way down a long oralo and they fade (🛑 bar turns red, smoke, longer stops). Use a low gear and let the engine hold the bus. 🌡 Lugging a high gear up a climb overheats the engine. ⛽ Fill up at pump stops (hotel stops and a town midway): just wait in the stop box. A flat tyre pulls the bus sideways: stop and the conductor changes it.</p>
+          <p>🏦 <b>Career:</b> what you earn goes in your wallet. In the 🚌 garage buy new buses, upgrade brakes, engine and suspension, and pay for repairs (damage carries over between runs). Good runs raise your ★ reputation, which unlocks routes and buses. 📅 The daily challenge is the same road for everyone today.</p>
           <p>⚠️ Keep left (Nepal drives on the left). Oncoming trucks, jeeps and bikes use the right lane. Brake <b>before</b> the hairpins. The bus is heavy, slow uphill and fast downhill.</p>
           <p>${this.mobile ? '📱 Left side: steer. Right side: gas and brake. Use both thumbs together.' : '⌨️ W/S or ↑/↓ drive and brake (hold S to reverse; hold Shift for gentle gas), A/D or ←/→ steer, Space handbrake, H horn, E doors, C camera, P pause.'}</p>
         </div>
@@ -485,6 +488,7 @@ export class Menus {
       <div><span>Tips</span><span>${rupees(r.tips)}</span></div>
       <div><span>Horn bonus</span><span>${rupees(r.hornBonus)}</span></div>
       <div class="neg"><span>Damage &amp; penalties</span><span>− ${rupees(r.penalties)}</span></div>
+      ${r.fuelCost ? `<div class="neg"><span>Diesel</span><span>− ${rupees(r.fuelCost)}</span></div>` : ''}
       <div class="tot"><span>Earnings</span><span>${rupees(r.earnings)}</span></div>
       <div><span>Average comfort</span><span>${Math.round(r.avgComfort)}%</span></div>
       ${r.leftBehind ? `<div class="neg"><span>Passengers left behind at breaks</span><span>${r.leftBehind}</span></div>` : ''}

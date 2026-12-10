@@ -29,6 +29,8 @@ const wrap = (a: number) => {
  *  - honks before blind corners.
  */
 export class Autopilot {
+  /** Game asks the bot to wait at the stop (e.g. filling up at a petrol pump). */
+  holdAtStop: () => boolean = () => false;
   on = false;
   /** last target speed (m/s), for the HUD badge */
   target = 0;
@@ -106,7 +108,7 @@ export class Autopilot {
         this.honk(); // "hidnus hidnus!"
       }
       if (!bus.doorsOpen && !st.exchanging && !bi) this.actions.push('doors'); // re-open if something closed them
-      if (st.readyToLeave && bus.doorsOpen) {
+      if (st.readyToLeave && bus.doorsOpen && !this.holdAtStop()) {
         this.actions.push('doors');
         this.phase = 'leaving';
       }
@@ -142,6 +144,9 @@ export class Autopilot {
         if (bus.s > sp.s0 && bus.s < sp.s1) vT = Math.min(vT, 5);
       }
     }
+    // hot brakes: drive slower so they can cool; a flat: pull over and wait for the conductor
+    if (bus.brakeTemp > 0.45) vT *= 1 - Math.min(0.4, (bus.brakeTemp - 0.45) * 0.9);
+    if (bus.flat) vT = 0;
     // the next bus stop: come to rest at the middle of the box
     if (this.phase !== 'drive') vT = 0;
     else if (cur) {
