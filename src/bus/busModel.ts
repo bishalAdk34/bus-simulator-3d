@@ -30,6 +30,8 @@ export interface BusModel {
   headlights: THREE.Object3D[];
   charm: THREE.Object3D; // hanging cabin charm (swings)
   flames: THREE.Object3D[]; // diyo flame (flickers)
+  wipers: THREE.Object3D[]; // sweep around local X (rotation.x from 0 to about -1.5)
+  headlamp: THREE.SpotLight; // real light for night driving (intensity set by the game)
 }
 
 export function buildBus(id: BusId = 'pahadi'): BusModel {
@@ -223,8 +225,19 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   gb.box(0.95, 0.06, 0.28, doorXPre(), 0.12 + 0.38 * 0.5, -W / 2 + 0.2, '#444');
   // grab handle next to the door
   gb.box(0.03, 0.7, 0.03, doorXPre() - 0.55, base + lowerH * 0.75, -W / 2 - 0.05, chrome);
-  // windshield wipers
-  for (const zc of [-0.45, 0.45]) gb.box(0.02, 0.03, 0.8, frontX + 0.03, lowerTop + 0.12, zc, black, 0.35 * Math.sign(zc), 0, 0);
+  // windshield wipers: separate pivots so they can sweep in the rain (seen from outside and from the cabin)
+  const wipers: THREE.Object3D[] = [];
+  const wiperMat = new THREE.MeshLambertMaterial({ color: '#111111' });
+  for (const pz of [-0.92, 0.02]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(frontX + 0.05, lowerTop + 0.1, pz);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.035, 0.85), wiperMat);
+    blade.position.z = 0.43;
+    pivot.add(blade);
+    pivot.rotation.x = -0.12;
+    body.add(pivot);
+    wipers.push(pivot);
+  }
   // sun visor (old buses) / chrome trim around the windshield (coaches)
   if (!coach) gb.box(0.3, 0.06, W + 0.06, frontX + 0.15, roofY - 0.06, 0, look.trim);
   else for (const y of [lowerTop + 0.02, roofY - 0.02]) gb.box(0.03, 0.05, W - 0.1, frontX + 0.02, y, 0, black);
@@ -263,6 +276,13 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
     exterior.add(hl);
     headlights.push(hl);
   }
+
+  // one real spotlight for both lamps (cheap); dark by day
+  const headlamp = new THREE.SpotLight('#fff4d6', 0, 95, 0.55, 0.5, 1.2);
+  headlamp.position.set(L / 2 + 0.3, hlY, 0);
+  headlamp.target.position.set(L / 2 + 30, 0, 0);
+  headlamp.castShadow = false;
+  root.add(headlamp, headlamp.target);
 
   // chrome headlight bezels
   for (const hl of headlights) {
@@ -425,5 +445,5 @@ export function buildBus(id: BusId = 'pahadi'): BusModel {
   driverEye.position.set(frontX - 1.8, 2.5 + dy, 0.62);
   body.add(driverEye);
 
-  return { root, pitch, body, exterior, interior, wheels, frontPivots, door: doorPivot, doorX, doorZ, steeringWheel: sw, driverEye, headlights, charm: decor.charm, flames: decor.flames };
+  return { root, pitch, body, exterior, interior, wheels, frontPivots, door: doorPivot, doorX, doorZ, steeringWheel: sw, driverEye, headlights, charm: decor.charm, flames: decor.flames, wipers, headlamp };
 }

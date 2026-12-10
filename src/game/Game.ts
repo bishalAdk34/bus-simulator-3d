@@ -4,7 +4,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CONFIG, type Quality } from './config';
 import { RoadPath } from '../road/RoadPath';
 import { World } from '../scenery/World';
-import { Sky, PRESETS } from '../scenery/sky';
+import { Sky, PRESETS, NIGHT, blendPreset, skyAt, type TimePreset } from '../scenery/sky';
+import { RainFx } from '../scenery/rain';
+import { roadMaterial } from '../road/roadMesh';
+import { setVehicleLights } from '../traffic/vehicles';
+import { Weather, WEATHER_INFO, type WeatherKind } from './weather';
 import { Mountains } from '../scenery/mountains';
 import { decorateTrees } from '../scenery/trees';
 import { decorateVillages } from '../scenery/village';
@@ -121,6 +125,17 @@ export class Game {
   private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
   private daily: string | null = null; // YYYY-MM-DD when this page is the daily challenge
   private pumps = new Set<number>(); // stop indices with a petrol pump
+  weather = new Weather();
+  private rainFx: RainFx;
+  private fogBase = 950; // fog far for the quality setting and landscape
+  private skyT = 0; // seconds since the sky was last recomputed
+  private hazeT = 0;
+  private lastHaze = '';
+  night = 0; // 0 day .. 1 full night
+  private wiperT = 0;
+  private wasNight = false;
+  private readonly baseTraffic = CONFIG.traffic.density;
+  private readonly baseFare = CONFIG.gameplay.farePerRealKm;
 
   constructor(container: HTMLElement) {
     this.settings = loadSettings();
@@ -163,6 +178,7 @@ export class Game {
     this.autopilot = new Autopilot(this.path, this.stops, this.traffic);
     this.autopilot.holdAtStop = () => this.atPump && this.bus.fuel < 0.97;
     this.dust = new DustFx(this.scene);
+    this.rainFx = new RainFx(this.scene);
     this.dust.enabled = activeMap().surface === 'gravel';
     this.rig = new CameraRig(this.camera, this.path);
 
@@ -227,10 +243,7 @@ export class Game {
   private applySettings() {
     const s = this.settings;
     this.applyQuality(s.quality);
-    const p = { ...PRESETS[s.timeOfDay], ...(activeMap().sky[s.timeOfDay] ?? {}) };
-    this.sky.apply(p, this.scene);
-    this.mountains.setHaze(p.haze);
-    for (const h of this.bus.model.headlights) ((h as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(p.headlights ? '#fffbe0' : '#d8d2b8');
+    this.updateSky(0, true);
     this.audio.setVolume(s.volume);
     this.radio.setVolume(s.musicVolume);
     this.conductor.voice = s.voice;
@@ -260,9 +273,11 @@ export class Game {
       this.sky.sun.shadow.mapSize.set(G.shadowMapSize, G.shadowMapSize);
     }
     this.world.setQuality(G.drawDistance, G.treeDensity, sh);
+    this.fogBase = G.fogFar * activeMap().fogMul;
     const fog = this.scene.fog as THREE.Fog;
-    fog.far = G.fogFar * activeMap().fogMul;
+    fog.far = this.fogBase;
     fog.near = fog.far * 0.14;
+    if (this.sky) this.updateSky(0, true);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
   }
 
@@ -315,8 +330,7 @@ export class Game {
     this.bus.setType(id, upgradesOf(this.progress, id));
     this.scene.add(this.bus.model.root);
     this.bus.reset(this.path.stops[0].s + 10);
-    const p = PRESETS[this.settings.timeOfDay];
-    for (const h of this.bus.model.headlights) ((h as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(p.headlights ? '#fffbe0' : '#d8d2b8');
+    this.updateSky(0, true);
   }
 
   /** Changing the route regenerates everything: save and reload the page. */
@@ -378,7 +392,7 @@ export class Game {
       fell: false,
       extraMin: 0,
       hunger: 15,
-      lastClock: activeRoute().departHour * 60,
+      lastClock: this.departHour * 60,
       lastBreakIdx: -1,
       musicAskedAt: -1e9,
       leftBehind: 0,
@@ -397,7 +411,7 @@ export class Game {
     const st = this.path.stops;
     const totalKm = Math.max(1, st[st.length - 1].km - st[0].km);
     const perKm = (r.driveHours * 60) / totalKm;
-    return r.departHour * 60 + (this.path.realKmAt(this.bus.s) - st[0].km) * perKm + this.run.extraMin;
+    return this.departHour * 60 + (this.path.realKmAt(this.bus.s) - st[0].km) * perKm + this.run.extraMin;
   }
 
   private clockText(min = this.clockMin): string {
@@ -428,13 +442,16 @@ export class Game {
     this.radio.off();
     this.hud.setRadio(null);
     this.hud.setBreak(null);
+    this.weather.set('clear', true);
+    this.audio.setRain(0);
+    this.updateSky(0, true);
     const st = this.path.stops;
     const r = activeRoute();
     const breaks = st.filter((x) => x.break).length;
     const realKm = st[st.length - 1].km - st[0].km;
     this.menus.setTitleInfo(
       this.progress,
-      `${this.daily ? '📅 DAILY CHALLENGE · ' : ''}${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(r.departHour * 60)} · road #${activeRoadNo()}`,
+      `${this.daily ? '📅 DAILY CHALLENGE · ' : ''}${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(this.departHour * 60)}${this.settings.timeOfDay === 'night' ? ' 🌙 night bus' : ''} · road #${activeRoadNo()}`,
     );
     const dk = `daily-${todayKey()}-${r.id}`;
     const db = this.progress.bestByRoute[dk];
@@ -481,6 +498,8 @@ export class Game {
     this.bus.fuel = 1;
     this.bus.tankRange = Math.max(CONFIG.mechanics.tankMinRange, this.path.length * CONFIG.mechanics.tankRangeFrac);
     this.pumps = this.pumpStops();
+    this.startWeather();
+    CONFIG.gameplay.farePerRealKm = this.baseFare * (this.settings.timeOfDay === 'night' ? 1 + CONFIG.weather.nightFareBonus : 1);
     this.hazards.reset(this.bus.s);
     this.rig.mode = 'chase';
     this.rig.snap(this.bus);
@@ -741,6 +760,10 @@ export class Game {
     } else if (this.look) this.look.update();
     else if (!this.debugCam) this.rig.update(dt, this.bus);
 
+    this.weather.update(dt);
+    this.updateSky(dt);
+    this.rainFx.update(dt, this.camera.position, this.weather.rain, this.night);
+    this.updateWipers(dt);
     this.world.update(dt, this.camera.position, this.bus.s);
     this.waterFx.update(dt);
     this.dust.update(dt, this.bus);
@@ -785,6 +808,7 @@ export class Game {
       if (a.startsWith('gear')) this.gearAction(a);
     }
 
+    bus.grip = this.weather.grip;
     // physics (fixed sub-steps; events copied out after every step)
     const human = this.input.drive(dt);
     const di = this.autopilot.on && auto ? auto : human;
@@ -882,6 +906,7 @@ export class Game {
         this.conductor.say('jaam', {}, { prio: 2 });
         this.audio.slap(2);
         this.announceLeg(e.index);
+        this.maybeChangeWeather();
       } else if (e.type === 'missed') {
         run.comfort -= 15;
         this.hud.toast(`Missed ${e.stop.name}! Passengers are upset`, 'bad');
@@ -992,7 +1017,7 @@ export class Game {
       gear: bus.gearLabel,
       autoGear: bus.autoGear,
       rpm: bus.rpm,
-      clock: this.clockText(now),
+      clock: `${this.night > 0.6 ? '🌙' : WEATHER_INFO[this.weather.kind].icon} ${this.clockText(now)}`,
       hunger: run.hunger,
       fuel: bus.fuel,
       brakeTemp: bus.brakeTemp,
@@ -1106,6 +1131,97 @@ export class Game {
     }, 1800);
   }
 
+  /** Departure hour for this run (route timetable, or the afternoon / night bus). */
+  private get departHour(): number {
+    const t = this.settings.timeOfDay;
+    return t === 'afternoon' ? 14 : t === 'night' ? 19.5 : activeRoute().departHour;
+  }
+
+  /**
+   * Sky, light, fog and lamps from the clock and the weather. Cheap blend, so
+   * it's recomputed about once a second (or now, with `force`).
+   */
+  private updateSky(dt: number, force = false) {
+    this.skyT += dt;
+    this.hazeT += dt;
+    if (!force && this.skyT < 0.5) return;
+    this.skyT = 0;
+    const m = activeMap();
+    const day = { ...PRESETS.day, ...(m.sky.day ?? {}) };
+    const eve = { ...PRESETS.evening, ...(m.sky.evening ?? {}) };
+    const min = this.state === 'playing' || this.state === 'paused' || this.state === 'crashed' || this.state === 'complete' ? this.clockMin : this.departHour * 60;
+    const { preset, night } = skyAt(min / 60, day, eve);
+    this.night = night;
+    const W = this.weather;
+    const murk = Math.max(W.rain, W.fog);
+    let p: TimePreset = preset;
+    if (murk > 0.01) {
+      const grey: TimePreset = W.rain >= W.fog ? RAIN_SKY : FOG_SKY;
+      p = blendPreset(preset, blendPreset(grey, NIGHT, night * 0.85), 0.75 * murk);
+      p.headlights = preset.headlights || murk > 0.5;
+    }
+    this.sky.apply(p, this.scene);
+    // the mountain haze recolours every vertex: only when it really changed
+    if (force || (this.hazeT > 3 && p.haze !== this.lastHaze)) {
+      this.hazeT = 0;
+      this.lastHaze = p.haze;
+      this.mountains.setHaze(p.haze);
+    }
+    const C = CONFIG.weather;
+    const fog = this.scene.fog as THREE.Fog;
+    const vis = (1 - (1 - C.nightFogMul) * night) * (1 - (1 - C.rainFogMul) * W.rain) * (1 - (1 - C.fogFogMul) * W.fog);
+    fog.far = this.fogBase * vis;
+    fog.near = fog.far * (0.14 - 0.1 * W.fog);
+    const lamps = p.headlights || night > 0.3;
+    for (const h of this.bus.model.headlights) ((h as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(lamps ? '#fffbe0' : '#d8d2b8');
+    this.bus.model.headlamp.intensity = Math.max(night, murk * 0.5) * 90;
+    setVehicleLights(Math.max(night, murk * 0.6));
+    roadMaterial().color.setScalar(1 - 0.32 * W.rain); // wet asphalt is darker
+    CONFIG.traffic.density = this.baseTraffic * (1 - 0.4 * night);
+    if (this.state === 'playing' && night > 0.7 && !this.wasNight) this.conductor.say('night', {}, { prio: 2 });
+    this.wasNight = night > 0.7;
+  }
+
+  private updateWipers(dt: number) {
+    const on = this.weather.rain > 0.08;
+    if (on) this.wiperT += dt * (1.6 + this.weather.rain * 1.4);
+    else this.wiperT = 0;
+    const sweep = on ? 0.5 - 0.5 * Math.cos(this.wiperT * Math.PI) : 0;
+    for (const w of this.bus.model.wipers) w.rotation.x = -0.12 - 1.35 * sweep;
+  }
+
+  /** Pick this run's weather (?weather=rain|fog|clear overrides). */
+  private startWeather() {
+    let kind: WeatherKind = this.weather.roll(activeMap().id);
+    try {
+      const q = new URLSearchParams(location.search).get('weather');
+      if (q === 'rain' || q === 'fog' || q === 'clear') kind = q;
+    } catch {
+      /* ignore */
+    }
+    this.weather.set(kind, true);
+    this.audio.setRain(this.weather.rain);
+    if (kind !== 'clear') setTimeout(() => this.state === 'playing' && this.hud.toast(`${WEATHER_INFO[kind].icon} ${WEATHER_INFO[kind].ne} · ${WEATHER_INFO[kind].en}`, 'info', 4500), 3500);
+    this.updateSky(0, true);
+  }
+
+  /** Weather can turn while you're stopped at a town. */
+  private maybeChangeWeather() {
+    if (Math.random() > CONFIG.weather.changeChance) return;
+    const W = this.weather;
+    let next: WeatherKind;
+    if (W.kind !== 'clear') next = 'clear';
+    else {
+      const o = Weather.odds(activeMap().id);
+      next = Math.random() < o.rain / Math.max(0.01, o.rain + o.fog) ? 'rain' : 'fog';
+    }
+    W.set(next);
+    this.audio.setRain(next === 'rain' ? 1 : 0);
+    const info = WEATHER_INFO[next];
+    this.hud.toast(`${info.icon} ${info.ne} · ${info.en}`, 'info', 4000);
+    this.conductor.say(next === 'rain' ? 'rainStart' : next === 'fog' ? 'fogStart' : 'clearUp', {}, { prio: 2 });
+  }
+
   /** Stops with a petrol pump: the hotel stops and the town nearest the middle of the route. */
   private pumpStops(): Set<number> {
     const st = this.path.stops;
@@ -1208,7 +1324,8 @@ export class Game {
 
   private checkHornBonus() {
     const s = this.bus.s;
-    const [a, b] = CONFIG.gameplay.hornWindow;
+    const [a, b0] = CONFIG.gameplay.hornWindow;
+    const b = b0 * (1 + this.weather.fog); // in fog you honk earlier
     this.path.blindCorners.forEach((bc, k) => {
       const ahead = bc.s0 - s;
       if (ahead > a && ahead < b && !this.run.honked.has(k)) {
@@ -1219,3 +1336,30 @@ export class Game {
     });
   }
 }
+
+/** Overcast monsoon sky and thick valley fog (blended over the clock's sky). */
+const RAIN_SKY: TimePreset = {
+  top: '#5d6a76',
+  horizon: '#8f989e',
+  bottom: '#6f7775',
+  fog: '#8c959a',
+  sun: '#c9ced3',
+  sunIntensity: 0.7,
+  sunElev: 55,
+  sunAzim: -60,
+  hemiSky: '#b4bec8',
+  hemiGround: '#3d4436',
+  hemiIntensity: 1.0,
+  haze: '#8e979c',
+  headlights: true,
+};
+const FOG_SKY: TimePreset = {
+  ...RAIN_SKY,
+  top: '#aab3b8',
+  horizon: '#c9cfd1',
+  bottom: '#b9bfbf',
+  fog: '#c4cacc',
+  sunIntensity: 0.9,
+  hemiIntensity: 1.1,
+  haze: '#c2c8ca',
+};

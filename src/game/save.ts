@@ -5,11 +5,13 @@ import { DEFAULT_ROUTE } from './routes';
 import type { Medal, Upgrades } from './career';
 
 /** Persistent settings + progress, stored in localStorage (always wrapped in try/catch). */
+export type Departure = 'morning' | 'afternoon' | 'night';
+
 export interface Settings {
   quality: Quality;
   steering: 'buttons' | 'wheel';
   transmission: 'auto' | 'manual';
-  timeOfDay: 'day' | 'evening';
+  timeOfDay: Departure; // when the bus leaves; the sky follows the clock from there
   volume: number;
   showFps: boolean;
   bus: BusId;
@@ -72,7 +74,7 @@ export function loadSettings(): Settings {
     quality: mobile ? 'low' : 'high',
     steering: 'buttons',
     transmission: 'auto',
-    timeOfDay: 'day',
+    timeOfDay: 'morning',
     volume: 0.8,
     showFps: import.meta.env.DEV,
     bus: 'pahadi',
@@ -82,7 +84,13 @@ export function loadSettings(): Settings {
     voice: true,
   };
   const s = read<Settings>(SETTINGS_KEY);
-  return { ...def, ...(s ?? {}) };
+  const out = { ...def, ...(s ?? {}) };
+  // older saves had a fixed look instead of a departure time
+  const old = out.timeOfDay as string;
+  if (old === 'day') out.timeOfDay = 'morning';
+  else if (old === 'evening') out.timeOfDay = 'afternoon';
+  else if (!['morning', 'afternoon', 'night'].includes(old)) out.timeOfDay = 'morning';
+  return out;
 }
 
 export function saveSettings(s: Settings) {

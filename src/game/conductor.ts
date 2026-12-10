@@ -137,6 +137,26 @@ const LINES: Record<string, LineDef> = {
     who: 'conductor',
     v: [['{dest} आइपुग्यो! सबै झर्नुस्, सामान नबिर्सनुस्!', '{destR} aaipugyo! Sabai jharnus, saman nabirsanus!']],
   },
+  // ---- weather ----
+  rainStart: {
+    who: 'passenger',
+    v: [
+      ['झरी पर्‍यो! झ्याल बन्द गर्नुस्!', 'Jhari paryo! Jhyal banda garnus!'],
+      ['पानी आयो, बाटो चिप्लो हुन्छ दाइ, बिस्तारै!', 'Pani aayo, bato chiplo hunchha dai, bistarai!'],
+    ],
+  },
+  fogStart: {
+    who: 'conductor',
+    v: [['हुस्सु लाग्यो! केही देखिँदैन, हर्न बजाउनुस्!', 'Hussu lagyo! Kehi dekhidaina, horn bajaunus!']],
+  },
+  clearUp: {
+    who: 'passenger',
+    v: [['ल, घाम लाग्यो!', 'La, gham lagyo!']],
+  },
+  night: {
+    who: 'conductor',
+    v: [['रात परिसक्यो, बत्ती बाल्नुस् दाइ!', 'Raat parisakyo, batti balnus dai!']],
+  },
   // ---- wear and tear ----
   brakeHot: {
     who: 'conductor',

@@ -99,6 +99,18 @@ function bikeGeo(variant: number): THREE.BufferGeometry {
 }
 
 let backMat: THREE.MeshLambertMaterial | null = null;
+/** Shared headlamp material for all traffic: dim by day, bright at night. */
+const lampMat = new THREE.MeshBasicMaterial({ color: '#d8d2b8' });
+const lampGeo = new THREE.CircleGeometry(0.13, 10);
+const LAMPS: Record<VehicleKind, { x: number; y: number; z: number[] }> = {
+  truck: { x: 3.72, y: 0.95, z: [-0.85, 0.85] },
+  jeep: { x: 2.17, y: 0.78, z: [-0.62, 0.62] },
+  bike: { x: 0.98, y: 0.95, z: [0] },
+};
+
+export function setVehicleLights(night: number) {
+  lampMat.color.set(night > 0.3 ? '#fffbe0' : '#d8d2b8');
+}
 
 export function buildVehicle(kind: VehicleKind, variant: number): THREE.Object3D {
   const geo = kind === 'truck' ? truckGeo(variant) : kind === 'jeep' ? jeepGeo(variant) : bikeGeo(variant);
@@ -106,6 +118,15 @@ export function buildVehicle(kind: VehicleKind, variant: number): THREE.Object3D
   mesh.castShadow = true;
   const root = new THREE.Group();
   root.add(mesh);
+  const L = LAMPS[kind];
+  if (L) {
+    for (const z of L.z) {
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(L.x, L.y, z);
+      lamp.rotation.y = Math.PI / 2;
+      root.add(lamp);
+    }
+  }
   if (kind === 'truck') {
     if (!backMat) backMat = new THREE.MeshLambertMaterial({ map: truckBackTexture() });
     const plate = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 1.5), backMat);

@@ -20,6 +20,7 @@ export class AudioEngine {
   ctx: AudioContext | null = null;
   master!: GainNode; // shared with the bus radio
   noise!: AudioBuffer;
+  private rainGain: GainNode | null = null;
   private engGain!: GainNode;
   private engOsc1!: OscillatorNode;
   private engOsc2!: OscillatorNode;
@@ -125,6 +126,18 @@ export class AudioEngine {
     this.windGain.gain.value = 0;
     wind.connect(wbp).connect(this.windGain).connect(this.master);
 
+    // ---- rain on the roof ----
+    const rain = this.loopNoise();
+    const rhp = ctx.createBiquadFilter();
+    rhp.type = 'highpass';
+    rhp.frequency.value = 1400;
+    const rlp2 = ctx.createBiquadFilter();
+    rlp2.type = 'lowpass';
+    rlp2.frequency.value = 7000;
+    this.rainGain = ctx.createGain();
+    this.rainGain.gain.value = 0;
+    rain.connect(rhp).connect(rlp2).connect(this.rainGain).connect(this.master);
+
     // ---- brake squeal & scrape ----
     const sq = this.loopNoise();
     const sqf = ctx.createBiquadFilter();
@@ -142,6 +155,13 @@ export class AudioEngine {
     this.scrapeGain = ctx.createGain();
     this.scrapeGain.gain.value = 0;
     sc.connect(scf).connect(this.scrapeGain).connect(this.master);
+  }
+
+  /** Rain on the roof and the road (0..1). */
+  setRain(amount: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.rainGain) return;
+    this.rainGain.gain.setTargetAtTime(CONFIG.audio.ambient * 0.22 * amount, ctx.currentTime, 0.8);
   }
 
   private loopNoise(): AudioBufferSourceNode {

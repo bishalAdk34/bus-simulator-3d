@@ -140,6 +140,17 @@ export const CONFIG = {
     skippedMealPenalty: 18, // comfort lost when you drive past a hotel stop
   },
 
+  weather: {
+    rainChance: 0.3, // per run
+    fogChance: 0.2,
+    changeChance: 0.18, // at each stop, chance the weather turns
+    wetGrip: 0.74, // tyre grip on a fully wet road
+    rainFogMul: 0.55, // visibility in heavy rain
+    fogFogMul: 0.3, // visibility in thick fog
+    nightFogMul: 0.7,
+    nightFareBonus: 0.2, // night bus tickets cost more
+  },
+
   graphics: {
     // Per-quality presets (selected in settings, Low auto-picked on mobile)
     low: { pixelRatio: 1.0, shadows: false, shadowMapSize: 0, drawDistance: 420, treeDensity: 0.45, fogFar: 650 },

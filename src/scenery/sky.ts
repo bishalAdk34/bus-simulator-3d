@@ -49,6 +49,81 @@ export const PRESETS: Record<'day' | 'evening', TimePreset> = {
   },
 };
 
+/** Pre-dawn glow (east) and a moonlit night. */
+export const DAWN: TimePreset = {
+  top: '#3a4f8a',
+  horizon: '#f0b38e',
+  bottom: '#a8908a',
+  fog: '#c9a99a',
+  sun: '#ffb27a',
+  sunIntensity: 1.5,
+  sunElev: 7,
+  sunAzim: 70,
+  hemiSky: '#e6c1b0',
+  hemiGround: '#3a3632',
+  hemiIntensity: 0.7,
+  haze: '#c7a8a0',
+  headlights: true,
+};
+export const NIGHT: TimePreset = {
+  top: '#070d22',
+  horizon: '#1e2840',
+  bottom: '#121826',
+  fog: '#141b2b',
+  sun: '#9fb4ff', // moonlight
+  sunIntensity: 0.32,
+  sunElev: 38,
+  sunAzim: 30,
+  hemiSky: '#43527a',
+  hemiGround: '#0c0f16',
+  hemiIntensity: 0.32,
+  haze: '#1f2a42',
+  headlights: true,
+};
+
+const _a = new THREE.Color();
+const _b = new THREE.Color();
+const COLOR_KEYS = ['top', 'horizon', 'bottom', 'fog', 'sun', 'hemiSky', 'hemiGround', 'haze'] as const;
+
+/** Linear blend of two presets (colours in sRGB, good enough for a sky). */
+export function blendPreset(a: TimePreset, b: TimePreset, t: number): TimePreset {
+  const out = { ...a };
+  for (const k of COLOR_KEYS) out[k] = '#' + _a.set(a[k]).lerp(_b.set(b[k]), t).getHexString();
+  out.sunIntensity = a.sunIntensity + (b.sunIntensity - a.sunIntensity) * t;
+  out.sunElev = a.sunElev + (b.sunElev - a.sunElev) * t;
+  out.sunAzim = a.sunAzim + (b.sunAzim - a.sunAzim) * t;
+  out.hemiIntensity = a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t;
+  out.headlights = t < 0.5 ? a.headlights : b.headlights;
+  return out;
+}
+
+/**
+ * Sky for a clock time (hours, 0..24), with a landscape's own day / evening
+ * colours. Also returns how dark it is (0 = day, 1 = full night) for lights.
+ */
+export function skyAt(hour: number, day: TimePreset, evening: TimePreset): { preset: TimePreset; night: number } {
+  const h = ((hour % 24) + 24) % 24;
+  const keys: [number, TimePreset, number][] = [
+    [0, NIGHT, 1],
+    [5.0, NIGHT, 1],
+    [6.1, DAWN, 0.55],
+    [7.6, day, 0],
+    [16.4, day, 0],
+    [18.0, evening, 0.4],
+    [19.3, NIGHT, 1],
+    [24, NIGHT, 1],
+  ];
+  for (let k = 0; k < keys.length - 1; k++) {
+    const [h0, p0, n0] = keys[k];
+    const [h1, p1, n1] = keys[k + 1];
+    if (h >= h0 && h <= h1) {
+      const t = h1 > h0 ? (h - h0) / (h1 - h0) : 0;
+      return { preset: blendPreset(p0, p1, t), night: n0 + (n1 - n0) * t };
+    }
+  }
+  return { preset: day, night: 0 };
+}
+
 const vert = /* glsl */ `
 varying vec3 vDir;
 void main() {
@@ -132,7 +207,8 @@ export class Sky {
     this.hemi.groundColor.set(p.hemiGround);
     this.hemi.intensity = p.hemiIntensity;
     if (scene.fog) (scene.fog as THREE.Fog).color.set(p.fog);
-    scene.background = new THREE.Color(p.horizon);
+    if (scene.background instanceof THREE.Color) scene.background.set(p.horizon);
+    else scene.background = new THREE.Color(p.horizon);
   }
 
   /** Keep sky centred on camera and the shadow frustum around the focus point. */
