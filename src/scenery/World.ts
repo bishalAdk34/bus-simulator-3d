@@ -5,6 +5,7 @@ import { buildRoadGeometry, roadMaterial } from '../road/roadMesh';
 import { buildFarTerrain, buildNearTerrain, buildRiver } from './terrain';
 import { waterTexture } from './textures';
 import { activeMap } from '../game/maps';
+import { addGroundDetail } from './groundDetail';
 
 export interface Chunk {
   index: number;
@@ -35,8 +36,8 @@ export class World {
   chunks: Chunk[] = [];
   group = new THREE.Group();
   decorators: ChunkDecorator[] = [];
-  terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  farMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   riverMat: THREE.MeshLambertMaterial;
   drawDistance = 650;
   treeDensity = 1;
@@ -46,6 +47,8 @@ export class World {
 
   constructor(private path: RoadPath, scene: THREE.Scene) {
     scene.add(this.group);
+    addGroundDetail(this.terrainMat, 1);
+    addGroundDetail(this.farMat, 0.8, true);
     this.waterTex = waterTexture().clone();
     this.waterTex.needsUpdate = true;
     this.waterTex.repeat.set(1, 1);

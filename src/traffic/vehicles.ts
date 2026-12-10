@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GeoBuilder, vertexColorMaterial } from '../utils/geo';
 import { truckBackTexture } from '../scenery/textures';
+import { buildAnimal } from './animals';
 
 /**
  * Oncoming traffic models (local frame: +X forward, +Z right, origin on ground).
@@ -152,36 +153,6 @@ function microGeo(variant: number): THREE.BufferGeometry {
   return geo;
 }
 
-function animalGeo(kind: 'cow' | 'goat' | 'dog', variant: number): THREE.BufferGeometry {
-  const key = kind + variant;
-  if (cache.has(key)) return cache.get(key)!;
-  const g = new GeoBuilder();
-  const leg = (x: number, z: number, h: number, w: number, c: string) => g.box(w, h, w, x, h / 2, z, c);
-  if (kind === 'cow') {
-    const c = ['#f2ede2', '#8a5a3a', '#3a302a'][variant % 3];
-    g.box(1.5, 0.75, 0.65, 0, 1.15, 0, c);
-    g.box(0.25, 0.35, 0.3, 0.55, 1.6, 0, c); // hump
-    g.box(0.5, 0.4, 0.38, 0.95, 1.3, 0, c, 0, 0, -0.4); // head
-    g.box(0.06, 0.22, 0.06, 0.95, 1.6, -0.15, '#d8cfb8', 0.4).box(0.06, 0.22, 0.06, 0.95, 1.6, 0.15, '#d8cfb8', -0.4);
-    for (const x of [0.55, -0.55]) for (const z of [-0.2, 0.2]) leg(x, z, 0.8, 0.14, c);
-    g.box(0.05, 0.6, 0.05, -0.8, 1.0, 0, c, 0, 0, 0.3); // tail
-  } else if (kind === 'goat') {
-    const c = ['#2a2420', '#f0ece4', '#8a6a4a'][variant % 3];
-    g.box(0.75, 0.38, 0.32, 0, 0.6, 0, c);
-    g.box(0.26, 0.24, 0.2, 0.45, 0.82, 0, c, 0, 0, -0.5);
-    for (const x of [0.28, -0.28]) for (const z of [-0.1, 0.1]) leg(x, z, 0.42, 0.07, c);
-  } else {
-    const c = ['#c9a06a', '#3a3a3a', '#e8e0d0'][variant % 3];
-    g.box(0.6, 0.28, 0.24, 0, 0.5, 0, c);
-    g.box(0.24, 0.22, 0.2, 0.38, 0.66, 0, c);
-    g.box(0.05, 0.3, 0.05, -0.33, 0.66, 0, c, 0, 0, 0.6);
-    for (const x of [0.22, -0.22]) for (const z of [-0.08, 0.08]) leg(x, z, 0.36, 0.06, c);
-  }
-  const geo = g.build();
-  cache.set(key, geo);
-  return geo;
-}
-
 let backMat: THREE.MeshLambertMaterial | null = null;
 /** Shared headlamp material for all traffic: dim by day, bright at night. */
 const lampMat = new THREE.MeshBasicMaterial({ color: '#d8d2b8' });
@@ -199,6 +170,7 @@ export function setVehicleLights(night: number) {
 }
 
 export function buildVehicle(kind: VehicleKind, variant: number): THREE.Object3D {
+  if (kind === 'cow' || kind === 'goat' || kind === 'dog') return buildAnimal(kind, variant);
   const geo =
     kind === 'truck'
       ? truckGeo(variant)
@@ -208,9 +180,7 @@ export function buildVehicle(kind: VehicleKind, variant: number): THREE.Object3D
           ? bikeGeo(variant)
           : kind === 'tractor'
             ? tractorGeo(variant)
-            : kind === 'micro'
-              ? microGeo(variant)
-              : animalGeo(kind, variant);
+            : microGeo(variant);
   const mesh = new THREE.Mesh(geo, vertexColorMaterial());
   mesh.castShadow = true;
   const root = new THREE.Group();

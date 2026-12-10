@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Rng } from '../utils/rng';
+import { noise2 } from '../utils/noise';
 
 /** Procedural canvas textures (no external files). Cached by key. */
 const cache = new Map<string, THREE.Texture>();
@@ -20,46 +21,153 @@ function finish(c: HTMLCanvasElement, repeat = true, srgb = true): THREE.CanvasT
   return t;
 }
 
-export function roadTexture(): THREE.Texture {
-  if (cache.has('road')) return cache.get('road')!;
-  const [c, g] = canvas(256, 512);
+/**
+ * Worn hill-road asphalt, 512 x 1024 px = 7 m across x 16 m along the road.
+ * Painted in layers: aggregate, tyre-polished lanes, oil streaks, patch repairs,
+ * tar-sealed and open cracks, crumbling edges, worn paint. A matching grey
+ * bump map (roadBumpTexture) gives the cracks and stones some relief.
+ */
+function buildRoad() {
+  const W = 512;
+  const H = 1024;
+  const [c, g] = canvas(W, H);
+  const [bc, bg] = canvas(W, H);
   const r = new Rng(7);
-  g.fillStyle = '#56545a';
-  g.fillRect(0, 0, 256, 512);
-  // grain
-  for (let k = 0; k < 9000; k++) {
-    const v = 70 + r.int(-22, 22);
-    g.fillStyle = `rgb(${v},${v - 2},${v + 2})`;
-    g.fillRect(r.int(0, 255), r.int(0, 511), 2, 2);
+  // ---- base: grey asphalt with large soft blotches (per-pixel, tileable along v) ----
+  const img = g.createImageData(W, H);
+  const bimg = bg.createImageData(W, H);
+  // seamless along v: cross-fade the noise with itself one tile length away
+  const tile = (fn: (x: number, y: number) => number, x: number, y: number) => fn(x, y) * (1 - y / H) + fn(x, y - H) * (y / H);
+  const bigN = (x: number, y: number) => noise2(x * 0.012, y * 0.012);
+  const midN = (x: number, y: number) => noise2(x * 0.06 + 5, y * 0.06);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const big = tile(bigN, x, y) - 0.5;
+      const mid = tile(midN, x, y) - 0.5;
+      const grain = r.next() - 0.5;
+      let v = 104 + big * 24 + mid * 10 + grain * 20;
+      // exposed aggregate: occasional light / dark stones
+      const st = r.next();
+      if (st < 0.035) v += 40 + r.next() * 30;
+      else if (st < 0.06) v -= 22;
+      img.data[i] = v + 2;
+      img.data[i + 1] = v;
+      img.data[i + 2] = v - 3 + big * 6;
+      img.data[i + 3] = 255;
+      const b = 128 + grain * 70 + (st < 0.035 ? 50 : 0);
+      bimg.data[i] = bimg.data[i + 1] = bimg.data[i + 2] = b;
+      bimg.data[i + 3] = 255;
+    }
   }
-  // patches / repairs
-  for (let k = 0; k < 7; k++) {
-    g.fillStyle = r.chance(0.5) ? 'rgba(40,40,44,0.45)' : 'rgba(120,112,100,0.25)';
+  g.putImageData(img, 0, 0);
+  bg.putImageData(bimg, 0, 0);
+  const lane = (x: number) => (x / 7) * W; // metres across -> px
+  // ---- tyre-polished wheel tracks (darker, smoother) and an oil streak between them ----
+  for (const cx of [1.0, 2.7, 4.3, 6.0]) {
+    const grd = g.createLinearGradient(lane(cx - 0.45), 0, lane(cx + 0.45), 0);
+    grd.addColorStop(0, 'rgba(20,20,24,0)');
+    grd.addColorStop(0.5, 'rgba(20,20,24,0.22)');
+    grd.addColorStop(1, 'rgba(20,20,24,0)');
+    g.fillStyle = grd;
+    g.fillRect(lane(cx - 0.45), 0, lane(0.9), H);
+  }
+  for (const cx of [1.85, 5.15]) {
+    for (let k = 0; k < 26; k++) {
+      g.fillStyle = `rgba(14,12,10,${r.range(0.05, 0.16)})`;
+      g.beginPath();
+      g.ellipse(lane(cx + r.range(-0.25, 0.25)), r.range(0, H), r.range(6, 18), r.range(20, 70), 0, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  // ---- patch repairs: newer, darker asphalt with crisp edges ----
+  for (let k = 0; k < 3; k++) {
+    const pw = r.range(40, 140);
+    const ph = r.range(60, 200);
+    const px = r.range(20, W - 20 - pw);
+    const py = r.range(0, H - ph);
+    g.fillStyle = r.chance(0.6) ? 'rgba(40,40,44,0.28)' : 'rgba(150,140,125,0.18)';
+    g.fillRect(px, py, pw, ph);
+    g.strokeStyle = 'rgba(20,20,22,0.4)';
+    g.lineWidth = 1.5;
+    g.strokeRect(px, py, pw, ph);
+    bg.strokeStyle = 'rgba(40,40,40,1)';
+    bg.lineWidth = 2;
+    bg.strokeRect(px, py, pw, ph);
+  }
+  // ---- cracks: tar-sealed (wide, glossy black) and open (thin, deep) ----
+  const crack = (x: number, y: number, len: number, w: number, col: string, deep: boolean) => {
+    g.strokeStyle = col;
+    g.lineWidth = w;
     g.beginPath();
-    g.ellipse(r.int(30, 226), r.int(0, 511), r.int(10, 40), r.int(8, 30), r.next() * 3, 0, Math.PI * 2);
-    g.fill();
+    g.moveTo(x, y);
+    bg.strokeStyle = deep ? 'rgba(0,0,0,0.9)' : 'rgba(90,90,90,0.8)';
+    bg.lineWidth = w;
+    bg.beginPath();
+    bg.moveTo(x, y);
+    let a = r.range(0, Math.PI * 2);
+    for (let k = 0; k < len; k++) {
+      a += r.range(-0.6, 0.6);
+      x += Math.cos(a) * 6;
+      y += Math.sin(a) * 6;
+      g.lineTo(x, y);
+      bg.lineTo(x, y);
+    }
+    g.stroke();
+    bg.stroke();
+  };
+  for (let k = 0; k < 5; k++) crack(r.range(30, W - 30), r.range(0, H), r.int(8, 26), r.range(2, 3.5), 'rgba(16,16,18,0.42)', false);
+  for (let k = 0; k < 14; k++) crack(r.range(10, W - 10), r.range(0, H), r.int(4, 12), r.range(0.7, 1.3), 'rgba(24,22,20,0.55)', true);
+  // alligator cracking near the edges (where the hill road breaks up)
+  for (let k = 0; k < 18; k++) {
+    const side = r.chance(0.5) ? r.range(6, 60) : r.range(W - 60, W - 6);
+    crack(side, r.range(0, H), r.int(3, 7), 1, 'rgba(20,18,15,0.7)', true);
   }
-  // worn tyre tracks
-  g.fillStyle = 'rgba(30,30,32,0.18)';
-  for (const x of [52, 92, 164, 204]) g.fillRect(x - 8, 0, 16, 512);
-  // edge lines
-  g.fillStyle = 'rgba(235,235,225,0.85)';
-  g.fillRect(6, 0, 5, 512);
-  g.fillRect(245, 0, 5, 512);
-  // dashed centre line (yellow-white, faded)
-  g.fillStyle = 'rgba(240,210,90,0.8)';
-  for (let y = 0; y < 512; y += 128) g.fillRect(125, y, 6, 70);
-  // dusty edges
-  const grd = g.createLinearGradient(0, 0, 256, 0);
-  grd.addColorStop(0, 'rgba(140,120,90,0.55)');
-  grd.addColorStop(0.06, 'rgba(140,120,90,0)');
-  grd.addColorStop(0.94, 'rgba(140,120,90,0)');
-  grd.addColorStop(1, 'rgba(140,120,90,0.55)');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 256, 512);
+  // ---- worn paint: white edge lines, yellow centre dashes ----
+  const paint = (x: number, y: number, w: number, h: number, rgb: string) => {
+    for (let yy = y; yy < y + h; yy += 3) {
+      const wear = noise2(x * 0.05, yy * 0.04);
+      if (wear < 0.16) continue; // worn through
+      g.fillStyle = `rgba(${rgb},${(0.5 + wear * 0.45).toFixed(2)})`;
+      g.fillRect(x + r.range(-0.6, 0.6), yy, w, 3);
+    }
+    bg.fillStyle = 'rgba(160,160,160,0.6)';
+    bg.fillRect(x, y, w, h);
+  };
+  paint(lane(0.2), 0, 7, H, '236,234,222');
+  paint(W - lane(0.2) - 7, 0, 7, H, '236,234,222');
+  for (let y = 0; y < H; y += 256) paint(W / 2 - 5, y + 20, 10, 140, '238,200,70');
+  // ---- crumbling, dusty edges ----
+  for (const left of [true, false]) {
+    const grd = g.createLinearGradient(left ? 0 : W, 0, left ? 60 : W - 60, 0);
+    grd.addColorStop(0, 'rgba(132,112,84,0.85)');
+    grd.addColorStop(1, 'rgba(132,112,84,0)');
+    g.fillStyle = grd;
+    g.fillRect(left ? 0 : W - 60, 0, 60, H);
+    for (let k = 0; k < 90; k++) {
+      const y = r.range(0, H);
+      const d = r.range(0, 22);
+      g.fillStyle = `rgba(${r.int(110, 150)},${r.int(95, 125)},${r.int(70, 95)},${r.range(0.5, 0.9)})`;
+      g.beginPath();
+      g.ellipse(left ? d : W - d, y, r.range(3, 14), r.range(5, 22), r.next() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
   const t = finish(c);
+  t.anisotropy = 8;
+  const b = finish(bc, true, false);
   cache.set('road', t);
-  return t;
+  cache.set('roadBump', b);
+}
+
+export function roadTexture(): THREE.Texture {
+  if (!cache.has('road')) buildRoad();
+  return cache.get('road')!;
+}
+
+export function roadBumpTexture(): THREE.Texture {
+  if (!cache.has('roadBump')) buildRoad();
+  return cache.get('roadBump')!;
 }
 
 export function waterTexture(): THREE.Texture {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { RoadPath } from './RoadPath';
-import { gravelRoadTexture, roadTexture } from '../scenery/textures';
+import { gravelRoadTexture, roadBumpTexture, roadTexture } from '../scenery/textures';
 import { activeMap } from '../game/maps';
 
 let _roadMat: THREE.MeshLambertMaterial | null = null;
@@ -13,6 +13,10 @@ export function roadMaterial(): THREE.MeshLambertMaterial {
       polygonOffsetUnits: -2,
       vertexColors: true, // tint: loose gravel / mud on road-works and landslide stretches
     });
+    if (activeMap().surface !== 'gravel') {
+      _roadMat.bumpMap = roadBumpTexture();
+      _roadMat.bumpScale = 1.2;
+    }
   }
   return _roadMat;
 }

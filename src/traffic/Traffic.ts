@@ -3,6 +3,7 @@ import { CONFIG } from '../game/config';
 import type { RoadPath } from '../road/RoadPath';
 import type { Bus } from '../bus/Bus';
 import { ANIMALS, buildVehicle, SPECS, type VehicleKind } from './vehicles';
+import { animateAnimal, setLying } from './animals';
 import { Rng } from '../utils/rng';
 import { clamp } from '../utils/noise';
 
@@ -32,6 +33,9 @@ export interface Vehicle {
   visited: Set<number>;
   dwell: number;
   wander: number;
+  lying: boolean; // a cow dozing on the road
+  prevS: number;
+  prevD: number;
 }
 
 export type TrafficEvent =
@@ -88,8 +92,20 @@ export class Traffic {
     return { kind: q < 0.38 ? 'truck' : q < 0.75 ? 'jeep' : 'bike', dir: -1 };
   }
 
+  private time = 0;
+
   private spawn(s: number) {
     const { kind, dir } = this.pick();
+    this.add(kind, dir, s);
+    // goats travel in herds
+    if (kind === 'goat') {
+      const n = this.rng.int(2, 5);
+      const lead = this.vehicles[this.vehicles.length - 1];
+      for (let k = 0; k < n; k++) this.add('goat', 0, s + this.rng.range(-6, 6), lead.d + this.rng.range(-1.5, 1.5));
+    }
+  }
+
+  private add(kind: VehicleKind, dir: -1 | 0 | 1, s: number, dOverride?: number) {
     const spec = SPECS[kind];
     const T = CONFIG.traffic;
     const base: Record<VehicleKind, number> = {
@@ -106,7 +122,9 @@ export class Traffic {
     const obj = buildVehicle(kind, this.rng.int(0, 4));
     this.group.add(obj);
     const hw = this.path.widthAt(s) * 0.5;
-    const d = dir < 0 ? hw * 0.5 : dir > 0 ? -hw * 0.5 : this.rng.range(-hw * 0.7, hw * 0.7);
+    const d = dOverride ?? (dir < 0 ? hw * 0.5 : dir > 0 ? -hw * 0.5 : this.rng.range(-hw * 0.7, hw * 0.7));
+    const lying = kind === 'cow' && this.rng.chance(0.4);
+    if (lying) setLying(obj, true);
     this.vehicles.push({
       kind,
       obj,
@@ -128,11 +146,15 @@ export class Traffic {
       visited: new Set(),
       dwell: 0,
       wander: this.rng.range(0, 6.28),
+      lying,
+      prevS: s,
+      prevD: d,
     });
   }
 
   update(dt: number, bus: Bus) {
     this.events.length = 0;
+    this.time += dt;
     const T = CONFIG.traffic;
     const p = this.path;
     const want = Math.round(T.baseCount * T.density);
@@ -354,6 +376,21 @@ export class Traffic {
       this.events.push({ type: 'yield', kind: v.kind });
     }
     if (v.stopT > 0) v.stopT -= dt;
+    // gait from how far it actually moved this frame
+    const moved = Math.hypot(v.s - v.prevS, v.d - v.prevD) / Math.max(dt, 1e-3);
+    v.prevS = v.s;
+    v.prevD = v.d;
+    animateAnimal(v.obj, dt, moved, this.time);
+    if (v.lying) {
+      // a dozing cow only gets up when it's honked at or hit
+      if (v.flee) {
+        v.lying = false;
+        setLying(v.obj, false);
+        v.stopT = Math.max(v.stopT, 1.5); // takes a moment to stand
+      }
+      return;
+    }
+    if (v.stopT > 0 && v.flee) return; // still getting up
     if (v.flee) {
       const out = v.flee * (hw + 2.5);
       const sp = v.kind === 'cow' ? 0.9 : v.kind === 'goat' ? 2.2 : 3;

@@ -11,7 +11,7 @@ import { setVehicleLights } from '../traffic/vehicles';
 import { Weather, WEATHER_INFO, type WeatherKind } from './weather';
 import { PAX, type PaxType } from './stops';
 import { Mountains } from '../scenery/mountains';
-import { decorateTrees } from '../scenery/trees';
+import { decorateGrass, decorateTrees } from '../scenery/trees';
 import { decorateVillages } from '../scenery/village';
 import { decorateLandmarks } from '../scenery/landmarks';
 import { decorateSetPieces } from '../scenery/setpieces';
@@ -158,8 +158,11 @@ export class Game {
 
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.mobile, powerPreference: 'high-performance' });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // filmic response: brighter highlights roll off softly, shadows keep colour
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
     container.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.15, 10000);
@@ -167,11 +170,11 @@ export class Game {
 
     this.path = new RoadPath();
     this.sky = new Sky(this.scene);
-    this.mountains = new Mountains(CONFIG.seed);
+    this.mountains = new Mountains(CONFIG.seed, this.settings.quality === 'low' ? 0.6 : 1);
     this.scene.add(this.mountains.group);
 
     this.world = new World(this.path, this.scene);
-    this.world.decorators.push(decorateTrees, decorateTea, decorateVillages, decorateLandmarks, decorateSetPieces, decorateProps, this.waterFx.decorate);
+    this.world.decorators.push(decorateTrees, decorateGrass, decorateTea, decorateVillages, decorateLandmarks, decorateSetPieces, decorateProps, this.waterFx.decorate);
     this.bus = new Bus(this.path, this.settings.bus, upgradesOf(this.progress, this.settings.bus));
     this.scene.add(this.bus.model.root);
     this.stops = new StopManager(this.path, this.scene);

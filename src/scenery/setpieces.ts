@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lumpyRock } from './rocks';
 import type { RoadPath, SetPiece } from '../road/RoadPath';
 import type { Chunk } from './World';
 import { GeoBuilder, vertexColorMaterial } from '../utils/geo';
@@ -290,7 +291,7 @@ function buildLandslide(c: Ctx) {
     const hw = path.widthAt(s) * 0.5;
     const d = big ? hw + rng.range(1.2, 6) : hw - rng.range(0.1, 0.6);
     const r = big ? rng.range(0.6, 2.0) : rng.range(0.18, 0.4);
-    g.add(new THREE.IcosahedronGeometry(r, 0), k % 3 ? rock : mud, W(path, s, d, T(0, r * 0.5, 0, rng.range(0, 3), rng.range(0, 3), 0), !big));
+    g.add(lumpyRock(k % 5, 1).clone().scale(r, r, r), k % 3 ? rock : mud, W(path, s, d, T(0, r * 0.4, 0, 0, rng.range(0, 3), 0), !big));
   }
   // mud fans spilling down onto the road edge
   for (let s = sp.s0; s < sp.s1; s += 9) {

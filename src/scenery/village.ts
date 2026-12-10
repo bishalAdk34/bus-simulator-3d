@@ -5,7 +5,8 @@ import { GeoBuilder, mat, vertexColorMaterial } from '../utils/geo';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Rng } from '../utils/rng';
 import { farSmooth, nearHeight } from './terrain';
-import { treeGeometry } from './trees';
+import { barkMaterial, treeGeometry } from './trees';
+import { foliageMaterial } from './foliage';
 import { stupaEyesTexture, textTexture } from './textures';
 import { addFlagString } from './props';
 import { activeMap } from '../game/maps';
@@ -992,12 +993,19 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
       const m = shadowMesh(chautaraGeometry());
       placeFacingRoad(path, m, ls, -1, 5.6);
       chunk.near.add(m);
-      const tree = new THREE.Mesh(treeGeometry('pipal'), vertexColorMaterial());
-      tree.userData.mergeable = true;
-      tree.position.y = 1.3;
-      tree.castShadow = true;
-      tree.userData.castShadow = true;
-      m.add(tree);
+      const tg = treeGeometry('pipal');
+      for (const [geo, mat] of [
+        [tg.trunk, barkMaterial()],
+        [tg.leaves, foliageMaterial()],
+      ] as const) {
+        if (!geo) continue;
+        const tree = new THREE.Mesh(geo, mat);
+        tree.position.y = 1.3;
+        tree.castShadow = true;
+        tree.receiveShadow = true;
+        tree.userData.castShadow = true;
+        m.add(tree);
+      }
     }
   }
   // a long suspension footbridge over the river near some high-valley villages

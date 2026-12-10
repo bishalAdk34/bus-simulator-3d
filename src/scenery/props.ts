@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lumpyRock, rockMaterial } from './rocks';
 import type { RoadPath } from '../road/RoadPath';
 import type { Chunk } from './World';
 import { GeoBuilder, vertexColorMaterial } from '../utils/geo';
@@ -96,9 +97,7 @@ function geos() {
     p.box(0.21, 0.18, 0.21, 0, 0.62, 0, '#1a1a1a');
     p.box(0.21, 0.12, 0.21, 0, 0.88, 0, '#d62828');
     postGeo = p.build();
-    const r = new GeoBuilder();
-    r.ico(1, 0, 0, 0, 0, '#8a8178');
-    rockGeo = r.build();
+    rockGeo = lumpyRock(3);
     const pl = new GeoBuilder();
     pl.cyl(0.11, 0.15, 8.5, 6, 0, 4.25, 0, '#6b5a48');
     pl.box(1.6, 0.1, 0.1, 0, 7.9, 0, '#4a3c30');
@@ -203,7 +202,9 @@ export function decorateProps(path: RoadPath, chunk: Chunk) {
   const add = (o: THREE.Object3D | null) => o && chunk.near.add(o);
   add(instanced(wallGeo, walls, wallCols, true));
   add(instanced(postGeo, posts, null, false));
-  add(instanced(rockGeo, rocks, rockCols, true));
+  const rk = instanced(rockGeo, rocks, rockCols, true);
+  if (rk) rk.material = rockMaterial();
+  add(rk);
   const poleMesh = instanced(poleGeo, poles, null, true);
   add(poleMesh);
   // wires between poles (to the next pole, may cross into next chunk → compute there too)
