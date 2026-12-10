@@ -88,11 +88,20 @@ const LINES: Record<string, LineDef> = {
       ['ओहो! बिस्तारै, मान्छे लड्छन्!', 'Oho! Bistarai, manchhe ladchhan!'],
     ],
   },
+  /** Too fast through a real bend in the road. */
   hardTurn: {
     who: 'passenger',
     v: [
       ['बिस्तारै चलाउनुस् न, वाक्क लाग्यो!', 'Bistarai chalaunus na, wakka lagyo!'],
       ['आमा! घुम्तीमा यति छिटो?', 'Aama! Ghumti ma yati chhito?'],
+    ],
+  },
+  /** Yanking the wheel on a straight bit of road. */
+  swerve: {
+    who: 'passenger',
+    v: [
+      ['के गरेको दाइ? सिधा चलाउनुस् न!', 'Ke gareko dai? Sidha chalaunus na!'],
+      ['ओहो! किन यता उता गरेको?', 'Oho! Kina yata uta gareko?'],
     ],
   },
   bump: {

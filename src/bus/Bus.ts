@@ -3,6 +3,7 @@ import { CONFIG } from '../game/config';
 import type { RoadPath } from '../road/RoadPath';
 import { buildBus, type BusModel } from './busModel';
 import { applyBusType, type BusId } from './busTypes';
+import type { Upgrades } from '../game/career';
 import { clamp, damp } from '../utils/noise';
 import { farHeightAt } from '../scenery/terrain';
 
@@ -69,17 +70,22 @@ export class Bus {
 
   typeId: BusId;
 
-  constructor(private path: RoadPath, id: BusId = 'pahadi') {
+  constructor(private path: RoadPath, id: BusId = 'pahadi', up?: Upgrades) {
     this.typeId = id;
-    applyBusType(id);
+    applyBusType(id, up);
     this.model = buildBus(id);
   }
 
   /** Switch to another bus type: applies its physics and rebuilds the model. Caller re-adds model.root to the scene. */
-  setType(id: BusId) {
+  setType(id: BusId, up?: Upgrades) {
     this.typeId = id;
-    applyBusType(id);
+    applyBusType(id, up);
     this.model = buildBus(id);
+  }
+
+  /** Re-apply physics numbers (after buying an upgrade) without rebuilding the model. */
+  applyUpgrades(up: Upgrades) {
+    applyBusType(this.typeId, up);
   }
 
   reset(s: number) {

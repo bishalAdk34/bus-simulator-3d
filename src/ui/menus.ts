@@ -3,6 +3,24 @@ import { rupees } from './hud';
 import { BUS_ORDER, BUS_TYPES, type BusId } from '../bus/busTypes';
 import { MAP_ORDER, MAPS, routeById } from '../game/maps';
 import { BREAK_INFO, ROUTE_ORDER } from '../game/routes';
+import {
+  BUS_PRICE,
+  BUS_REP,
+  MAX_UPGRADE,
+  MEDAL_ICON,
+  UPGRADE_INFO,
+  UPGRADE_KINDS,
+  buyBlock,
+  owns,
+  repairCost,
+  routeLock,
+  stars,
+  upgradeCost,
+  upgradesOf,
+  wearOf,
+  type Medal,
+  type UpgradeKind,
+} from '../game/career';
 
 /** Card pictures: in-game screenshots, one per route / landscape (re-shoot with scripts/capture-cards.mjs). */
 const CARD_IMG: Record<string, string> = {};
@@ -24,6 +42,13 @@ export interface RunSummary {
   arrival?: string; // clock time at the destination
   route?: string;
   leftBehind?: number;
+  rating?: number; // 0..5 stars for this run
+  medal?: Medal | null;
+  newMedal?: boolean;
+  reputation?: number; // after this run
+  wallet?: number; // after this run
+  wear?: number; // bus health after this run
+  daily?: string | null;
 }
 
 type Handler = () => void;
@@ -40,6 +65,11 @@ export class Menus {
   onSettingsChange: (s: Settings) => void = () => {};
   onBusSelect: (id: BusId) => void = () => {};
   onRouteSelect: (id: string) => void = () => {};
+  onBuyBus: (id: BusId) => void = () => {};
+  onUpgrade: (id: BusId, k: UpgradeKind) => void = () => {};
+  onRepair: (id: BusId) => void = () => {};
+  onDaily: () => void = () => {};
+  private progress: Progress | null = null;
 
   constructor(private settings: Settings, private mobile: boolean) {
     this.make('loading', 'dim', `
@@ -59,12 +89,13 @@ export class Menus {
             <button class="btn" data-act="garage">🚌  Bus: <b id="t-busname"></b></button>
             <button class="btn" data-act="maps">🗺  Route: <b id="t-mapname"></b></button>
           </div>
+          <button class="btn" data-act="daily">📅  Daily challenge <span id="t-daily" class="dim-note"></span></button>
           <div class="row2">
             <button class="btn" data-act="settings">⚙  Settings</button>
             <button class="btn" data-act="help">❔  How to drive</button>
           </div>
         </div>
-        <div class="statsline"><span>Best score: <b id="t-best">0</b></span><span>Total earned: <b id="t-total">रु 0</b></span></div>
+        <div class="statsline"><span>Wallet: <b id="t-wallet">रु 0</b></span><span>Reputation: <b id="t-rep" class="stars"></b></span><span>Best: <b id="t-best">0</b></span></div>
       </div>`);
     const bars = (n: number) => `<span class="pips">${[1, 2, 3, 4, 5].map((k) => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>`;
     this.make('garage', 'title-bg', `
@@ -74,6 +105,7 @@ export class Menus {
           ${BUS_ORDER.map((id) => {
             const t = BUS_TYPES[id];
             return `<button class="bus-card" data-bus="${id}">
+              <div class="bc-tag" data-tag="${id}"></div>
               <div class="bc-name">${t.name}</div><div class="bc-ne ne">${t.nameNe}</div>
               <div class="bc-blurb">${t.blurb}</div>
               <div class="bc-stats">
@@ -85,8 +117,9 @@ export class Menus {
               </div></button>`;
           }).join('')}
         </div>
+        <div class="g-panel" id="g-panel"></div>
         <div class="row2" style="margin-top:12px">
-          <button class="btn primary" data-act="start">▶  Drive this bus</button>
+          <button class="btn primary" data-act="start" id="g-start">▶  Drive this bus</button>
           <button class="btn" data-act="back">Back</button>
         </div>
       </div>`);
@@ -119,6 +152,7 @@ export class Menus {
           <span class="rc-end l">${short(st[0].name)}</span><span class="rc-end r">${short(st[st.length - 1].name)}</span>`
         : '';
       return `<button class="bus-card map-card route-card map-${r.baseMap}" data-map="${id}" title="${r.blurb}">
+        <div class="rc-lock" data-lock="${id}"></div>
         <div class="map-thumb"${CARD_IMG[id] ? ` style="background:url(${CARD_IMG[id]}) center 62% / cover no-repeat"` : ''}>${diagram}</div>
         <div class="rc-head"><div class="bc-name">${r.name}</div><div class="bc-ne ne">${r.nameNe}</div></div>
         <div class="rc-chips">${chips}</div>
@@ -233,12 +267,21 @@ export class Menus {
     on('title', 'start', () => this.onStart());
     on('title', 'settings', () => this.openSettings('title'));
     on('title', 'help', () => this.show('help'));
-    on('title', 'garage', () => this.show('garage'));
+    on('title', 'garage', () => {
+      this.refreshCareer();
+      this.show('garage');
+    });
+    on('title', 'daily', () => this.onDaily());
     on('title', 'maps', () => this.show('maps'));
     on('maps', 'back', () => this.show('title'));
     this.screens['maps'].querySelectorAll<HTMLElement>('.map-card').forEach((b) =>
       b.addEventListener('click', () => {
         const id = b.dataset.map!;
+        const lock = this.progress ? routeLock(this.progress, id) : null;
+        if (lock) {
+          (this.screens['maps'].querySelector('#map-note') as HTMLElement).textContent = `🔒 ${routeById(id).name}: ${lock}.`;
+          return;
+        }
         if (id === this.settings.route) return this.show('title');
         (this.screens['maps'].querySelector('#map-note') as HTMLElement).textContent = 'Building the new route…';
         this.settings.route = id;
@@ -246,14 +289,37 @@ export class Menus {
         setTimeout(() => this.onRouteSelect(id), 50);
       }),
     );
-    on('garage', 'start', () => this.onStart());
-    on('garage', 'back', () => this.show('title'));
+    on('garage', 'start', () => {
+      if (this.progress && !owns(this.progress, this.settings.bus)) return;
+      this.onStart();
+    });
+    on('garage', 'back', () => {
+      // leaving the dealer without buying: go back to a bus you own
+      if (this.progress && !owns(this.progress, this.settings.bus)) {
+        const own = this.progress.ownedBuses.includes(this.lastOwned) ? this.lastOwned : this.progress.ownedBuses[0];
+        this.settings.bus = own;
+        this.syncBusUi();
+        this.onBusSelect(own);
+      }
+      this.show('title');
+    });
+    this.screens['garage'].querySelector('#g-panel')!.addEventListener('click', (ev) => {
+      const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-g]');
+      if (!b || (b as HTMLButtonElement).disabled) return;
+      const id = this.settings.bus;
+      const act = b.dataset.g!;
+      if (act === 'buy') this.onBuyBus(id);
+      else if (act === 'repair') this.onRepair(id);
+      else this.onUpgrade(id, act as UpgradeKind);
+    });
     this.screens['garage'].querySelectorAll<HTMLElement>('.bus-card').forEach((b) =>
       b.addEventListener('click', () => {
         const id = b.dataset.bus as BusId;
+        if (this.progress && owns(this.progress, id)) this.lastOwned = id;
         this.settings.bus = id;
         this.syncBusUi();
         this.onBusSelect(id);
+        this.refreshCareer();
       }),
     );
     on('help', 'back', () => this.show('title'));
@@ -291,6 +357,69 @@ export class Menus {
       this.settings.musicVolume = parseFloat(mus.value);
       this.onSettingsChange(this.settings);
     });
+  }
+
+  private lastOwned: BusId = 'pahadi';
+
+  /** Give the menus the save so they can show prices, locks and medals. */
+  setProgress(p: Progress) {
+    this.progress = p;
+    if (owns(p, this.settings.bus)) this.lastOwned = this.settings.bus;
+    this.refreshCareer();
+  }
+
+  /** Redraw everything that depends on the wallet / reputation / garage. */
+  refreshCareer() {
+    const p = this.progress;
+    if (!p) return;
+    const t = this.screens['title'];
+    (t.querySelector('#t-wallet') as HTMLElement).textContent = rupees(p.wallet);
+    (t.querySelector('#t-rep') as HTMLElement).textContent = `${stars(p.reputation)} ${p.reputation.toFixed(1)}`;
+    // bus cards: owned / price / locked
+    const g = this.screens['garage'];
+    for (const id of BUS_ORDER) {
+      const tag = g.querySelector(`[data-tag="${id}"]`) as HTMLElement;
+      const own = owns(p, id);
+      tag.className = `bc-tag ${own ? 'own' : p.reputation < BUS_REP[id] ? 'lock' : 'buy'}`;
+      tag.textContent = own ? `✔ Yours · ${wearOf(p, id)}% health` : p.reputation < BUS_REP[id] ? `🔒 ${BUS_REP[id]}★ · ${rupees(BUS_PRICE[id])}` : rupees(BUS_PRICE[id]);
+    }
+    const id = this.settings.bus;
+    const own = owns(p, id);
+    (g.querySelector('#g-start') as HTMLButtonElement).disabled = !own;
+    const panel = g.querySelector('#g-panel') as HTMLElement;
+    const head = `<div class="g-wallet">Wallet <b>${rupees(p.wallet)}</b> · Reputation <b class="stars">${stars(p.reputation)}</b></div>`;
+    if (!own) {
+      const why = buyBlock(p, id);
+      panel.innerHTML = `${head}<div class="g-row"><span>Buy the <b>${BUS_TYPES[id].name}</b> for <b>${rupees(BUS_PRICE[id])}</b></span>
+        <button class="btn primary g-btn" data-g="buy" ${why ? 'disabled' : ''}>${why ?? 'Buy bus'}</button></div>`;
+      return;
+    }
+    const wear = wearOf(p, id);
+    const rc = repairCost(p, id);
+    const up = upgradesOf(p, id);
+    const rows = UPGRADE_KINDS.map((k) => {
+      const info = UPGRADE_INFO[k];
+      const cost = upgradeCost(p, id, k);
+      const pips = `<span class="pips">${Array.from({ length: MAX_UPGRADE }, (_, n) => `<i class="${n < up[k] ? 'on' : ''}"></i>`).join('')}</span>`;
+      const btn = cost == null ? '<button class="btn g-btn" disabled>Max</button>' : `<button class="btn g-btn" data-g="${k}" ${p.wallet < cost ? 'disabled' : ''}>Upgrade ${rupees(cost)}</button>`;
+      return `<div class="g-row"><span>${info.icon} <b>${info.name}</b> ${pips} <small>${info.what}</small></span>${btn}</div>`;
+    }).join('');
+    const health = `<div class="g-row"><span>🔧 <b>Health</b> <span class="g-bar"><i style="width:${wear}%;background:${wear > 60 ? 'var(--leaf)' : wear > 30 ? 'var(--marigold)' : '#e5484d'}"></i></span> ${wear}%</span>
+      ${wear >= 100 ? '<button class="btn g-btn" disabled>Like new</button>' : `<button class="btn g-btn" data-g="repair" ${p.wallet < 35 ? 'disabled' : ''}>Repair ${rupees(Math.min(rc, Math.floor(p.wallet / 35) * 35) || rc)}</button>`}</div>`;
+    panel.innerHTML = head + health + rows;
+    // route cards: locks and medals
+    this.screens['maps'].querySelectorAll<HTMLElement>('[data-lock]').forEach((el) => {
+      const rid = el.dataset.lock!;
+      const lock = routeLock(p, rid);
+      const medal = p.medals[rid];
+      el.textContent = lock ? `🔒 ${lock}` : medal ? MEDAL_ICON[medal] : '';
+      el.className = `rc-lock${lock ? ' locked' : medal ? ' medal' : ''}`;
+      el.parentElement!.classList.toggle('locked', !!lock);
+    });
+  }
+
+  setDaily(text: string) {
+    (this.screens['title'].querySelector('#t-daily') as HTMLElement).textContent = text;
   }
 
   private syncBusUi() {
@@ -335,8 +464,8 @@ export class Menus {
   setTitleInfo(p: Progress, routeText: string) {
     const s = this.screens['title'];
     (s.querySelector('#t-best') as HTMLElement).textContent = Math.round(p.bestScore).toLocaleString('en-IN');
-    (s.querySelector('#t-total') as HTMLElement).textContent = rupees(p.totalMoney);
     (s.querySelector('#route-chip') as HTMLElement).textContent = routeText;
+    this.setProgress(p);
   }
 
   showCrash(msg: string, canContinue: boolean) {
@@ -360,7 +489,12 @@ export class Menus {
       <div><span>Average comfort</span><span>${Math.round(r.avgComfort)}%</span></div>
       ${r.leftBehind ? `<div class="neg"><span>Passengers left behind at breaks</span><span>${r.leftBehind}</span></div>` : ''}
       ${r.arrival ? `<div><span>Arrived${r.route ? ` (${r.route})` : ''}</span><span>${r.arrival}</span></div>` : ''}
-      <div><span>Driving time</span><span>${mm}:${ss}</span></div>`;
+      <div><span>Driving time</span><span>${mm}:${ss}</span></div>
+      ${r.rating != null ? `<div><span>Run rating</span><span class="stars">${stars(r.rating)}${r.medal ? ` ${MEDAL_ICON[r.medal]}${r.newMedal ? ' new!' : ''}` : ''}</span></div>` : ''}
+      ${r.reputation != null ? `<div><span>Reputation</span><span class="stars">${stars(r.reputation)} ${r.reputation.toFixed(1)}</span></div>` : ''}
+      ${r.wear != null ? `<div><span>Bus health</span><span>${Math.round(r.wear)}%${r.wear < 60 ? ' · repair in the garage' : ''}</span></div>` : ''}
+      ${r.wallet != null ? `<div class="tot"><span>Wallet</span><span>${rupees(r.wallet)}</span></div>` : ''}
+      ${r.daily ? `<div><span>📅 Daily challenge</span><span>${r.daily}</span></div>` : ''}`;
     this.show('complete');
   }
 }

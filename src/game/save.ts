@@ -2,6 +2,7 @@ import type { Quality } from './config';
 import type { BusId } from '../bus/busTypes';
 import type { MapId } from './maps';
 import { DEFAULT_ROUTE } from './routes';
+import type { Medal, Upgrades } from './career';
 
 /** Persistent settings + progress, stored in localStorage (always wrapped in try/catch). */
 export interface Settings {
@@ -23,6 +24,13 @@ export interface Progress {
   totalMoney: number;
   routesCompleted: number;
   bestByRoute: Record<string, number>;
+  // career
+  wallet: number; // money you can spend in the garage
+  ownedBuses: BusId[];
+  upgrades: Partial<Record<BusId, Upgrades>>;
+  busWear: Partial<Record<BusId, number>>; // bus health carried between runs (0..100)
+  reputation: number; // 0..5 stars
+  medals: Record<string, Medal>;
 }
 
 const SETTINGS_KEY = 'pahadi-bus.settings.v1';
@@ -82,8 +90,24 @@ export function saveSettings(s: Settings) {
 }
 
 export function loadProgress(): Progress {
-  const def: Progress = { bestScore: 0, totalMoney: 0, routesCompleted: 0, bestByRoute: {} };
-  return { ...def, ...(read<Progress>(PROGRESS_KEY) ?? {}) };
+  const def: Progress = {
+    bestScore: 0,
+    totalMoney: 0,
+    routesCompleted: 0,
+    bestByRoute: {},
+    wallet: 0,
+    ownedBuses: ['pahadi'],
+    upgrades: {},
+    busWear: {},
+    reputation: 2.5,
+    medals: {},
+  };
+  const saved = read<Progress>(PROGRESS_KEY) ?? {};
+  const p = { ...def, ...saved };
+  // saves from before the career: everything earned so far goes in the wallet
+  if (saved.wallet === undefined) p.wallet = saved.totalMoney ?? 0;
+  if (!p.ownedBuses.includes('pahadi')) p.ownedBuses = ['pahadi', ...p.ownedBuses];
+  return p;
 }
 
 export function saveProgress(p: Progress) {

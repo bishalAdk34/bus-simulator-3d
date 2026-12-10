@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG } from '../game/config';
+import { noUpgrades, upgradeMuls, type Upgrades } from '../game/career';
 import { busFrontTexture, busRearTexture, busSideTexture, busWindowsTexture, windshieldTexture } from '../scenery/textures';
 
 /**
@@ -500,9 +501,12 @@ const BASE_BUS = { ...CONFIG.bus };
 const BASE_TIP = CONFIG.gameplay.maxTipFraction;
 
 /** Apply a bus type's numbers to the live CONFIG (physics, stops, traffic read it). */
-export function applyBusType(id: BusId): BusType {
+export function applyBusType(id: BusId, up: Upgrades = noUpgrades()): BusType {
   const t = BUS_TYPES[id] ?? BUS_TYPES.pahadi;
   Object.assign(CONFIG.bus, BASE_BUS, t.physics);
+  const m = upgradeMuls(up);
+  CONFIG.bus.brakeDecel *= m.brakeDecel;
+  CONFIG.bus.engineAccel *= m.engineAccel;
   CONFIG.bus.height = t.look.lowerH + t.look.upperH + 0.62;
   CONFIG.gameplay.capacity = t.capacity;
   CONFIG.gameplay.maxTipFraction = BASE_TIP * t.tipMul;

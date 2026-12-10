@@ -33,6 +33,24 @@ import { BREAK_INFO } from './routes';
 import { Conductor } from './conductor';
 import { Radio } from '../audio/Radio';
 import { Autopilot } from './autopilot';
+import {
+  TOW_WEAR,
+  awardMedal,
+  buyBus,
+  buyUpgrade,
+  crashReputation,
+  dailyFromUrl,
+  dailyRoad,
+  medalFor,
+  owns,
+  repair,
+  runRating,
+  todayKey,
+  updateReputation,
+  upgradeMuls,
+  upgradesOf,
+  wearOf,
+} from './career';
 
 const AUTOSTART = 'pahadi-bus.autostart';
 
@@ -96,6 +114,7 @@ export class Game {
   private viewShifted = false;
   debugCam = false;
   private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
+  private daily: string | null = null; // YYYY-MM-DD when this page is the daily challenge
 
   constructor(container: HTMLElement) {
     this.settings = loadSettings();
@@ -109,6 +128,8 @@ export class Game {
     } catch {
       /* ignore */
     }
+    this.daily = dailyFromUrl();
+    if (!owns(this.progress, this.settings.bus)) this.settings.bus = 'pahadi';
     setActiveRoute(this.settings.route, road); // must happen before the road and world are generated
     document.body.classList.toggle('mobile', this.mobile);
 
@@ -128,7 +149,7 @@ export class Game {
 
     this.world = new World(this.path, this.scene);
     this.world.decorators.push(decorateTrees, decorateTea, decorateVillages, decorateLandmarks, decorateSetPieces, decorateProps, this.waterFx.decorate);
-    this.bus = new Bus(this.path, this.settings.bus);
+    this.bus = new Bus(this.path, this.settings.bus, upgradesOf(this.progress, this.settings.bus));
     this.scene.add(this.bus.model.root);
     this.stops = new StopManager(this.path, this.scene);
     this.hazards = new Hazards(this.path);
@@ -247,6 +268,31 @@ export class Game {
     m.onContinueFromStop = () => this.continueFromStop();
     m.onBusSelect = (id) => this.setBus(id);
     m.onRouteSelect = (id) => this.setRoute(id);
+    m.onBuyBus = (id) => {
+      if (buyBus(this.progress, id)) {
+        saveProgress(this.progress);
+        this.audio.coin();
+        this.setBus(id);
+      }
+      m.refreshCareer();
+    };
+    m.onUpgrade = (id, k) => {
+      if (buyUpgrade(this.progress, id, k)) {
+        saveProgress(this.progress);
+        this.audio.coin();
+        if (id === this.bus.typeId) this.bus.applyUpgrades(upgradesOf(this.progress, id));
+      }
+      m.refreshCareer();
+    };
+    m.onRepair = (id) => {
+      if (repair(this.progress, id) > 0) {
+        saveProgress(this.progress);
+        this.audio.coin();
+      }
+      m.refreshCareer();
+    };
+    m.onDaily = () => this.startDaily();
+    m.setProgress(this.progress);
     m.onSettingsChange = (s) => {
       this.settings = s;
       saveSettings(s);
@@ -259,7 +305,7 @@ export class Game {
     this.settings.bus = id;
     saveSettings(this.settings);
     this.scene.remove(this.bus.model.root);
-    this.bus.setType(id);
+    this.bus.setType(id, upgradesOf(this.progress, id));
     this.scene.add(this.bus.model.root);
     this.bus.reset(this.path.stops[0].s + 10);
     const p = PRESETS[this.settings.timeOfDay];
@@ -268,14 +314,46 @@ export class Game {
 
   /** Changing the route regenerates everything: save and reload the page. */
   private setRoute(id: string) {
-    if (id === activeRoute().id) return;
+    if (id === activeRoute().id && !this.daily) return;
     this.settings.route = id;
     saveSettings(this.settings);
-    location.reload();
+    // a new route is a normal run: drop ?road / ?daily so it gets a fresh road
+    const q = new URLSearchParams(location.search);
+    q.delete('road');
+    q.delete('daily');
+    const qs = q.toString();
+    location.href = location.pathname + (qs ? `?${qs}` : '');
+  }
+
+  /** 📅 Daily challenge: today's road for this route, the same for everyone. */
+  private startDaily() {
+    if (this.daily) {
+      // already on the daily road: the button leaves it for a normal run
+      const q = new URLSearchParams(location.search);
+      q.delete('road');
+      q.delete('daily');
+      const qs = q.toString();
+      location.href = location.pathname + (qs ? `?${qs}` : '');
+      return;
+    }
+    const date = todayKey();
+    const road = dailyRoad(date, activeRoute().id);
+    try {
+      sessionStorage.setItem(AUTOSTART, '1');
+    } catch {
+      /* ignore */
+    }
+    this.menus.show('loading');
+    this.menus.setLoading(0, 'Building today’s road…');
+    location.href = `${location.pathname}?road=${road}&daily=${date}`;
+  }
+
+  private get dailyKey() {
+    return this.daily ? `daily-${this.daily}-${activeRoute().id}` : null;
   }
 
   private get comfortMul() {
-    return BUS_TYPES[this.bus.typeId]?.comfortMul ?? 1;
+    return (BUS_TYPES[this.bus.typeId]?.comfortMul ?? 1) * upgradeMuls(upgradesOf(this.progress, this.bus.typeId)).comfort;
   }
 
   // ---------------- state changes ----------------
@@ -344,8 +422,11 @@ export class Game {
     const realKm = st[st.length - 1].km - st[0].km;
     this.menus.setTitleInfo(
       this.progress,
-      `${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(r.departHour * 60)} · road #${activeRoadNo()}`,
+      `${this.daily ? '📅 DAILY CHALLENGE · ' : ''}${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(r.departHour * 60)} · road #${activeRoadNo()}`,
     );
+    const dk = `daily-${todayKey()}-${r.id}`;
+    const db = this.progress.bestByRoute[dk];
+    this.menus.setDaily(this.daily ? '· playing now (tap to leave)' : db ? `· today's best ${Math.round(db).toLocaleString('en-IN')}` : `· ${r.name}`);
     this.menus.show('title');
     this.audio.idle();
   }
@@ -364,6 +445,7 @@ export class Game {
       return;
     }
     this.driven = true;
+    if (!owns(this.progress, this.bus.typeId)) this.setBus(this.progress.ownedBuses[0]);
     if (this.viewShifted) {
       this.viewShifted = false;
       this.camera.clearViewOffset();
@@ -383,6 +465,7 @@ export class Game {
     this.stops.reset();
     this.bus.reset(this.path.stops[0].s + 10);
     this.jumpToStopFromUrl();
+    this.bus.health = wearOf(this.progress, this.bus.typeId); // damage carries over until you pay for repairs
     this.hazards.reset(this.bus.s);
     this.rig.mode = 'chase';
     this.rig.snap(this.bus);
@@ -391,6 +474,7 @@ export class Game {
     this.hud.setVisible(true);
     this.touch.setVisible(this.mobile);
     this.hud.toast(`Next stop: ${this.path.stops[1].name}`, 'info');
+    if (this.bus.health < 50) setTimeout(() => this.state === 'playing' && this.hud.toast(`🔧 Bus at ${Math.round(this.bus.health)}% health: repair it in the garage`, 'bad', 3500), 2500);
     this.hud.setBreak(null);
     this.conductor.clear();
     this.conductor.say('depart', { dest: this.destStop }, { prio: 3 });
@@ -504,6 +588,10 @@ export class Game {
     this.hud.prompt(null);
     this.audio.idle();
     const canContinue = this.stops.next - 1 >= 0;
+    // towed home: the bus comes back battered and word gets around
+    this.progress.busWear[this.bus.typeId] = Math.min(wearOf(this.progress, this.bus.typeId), TOW_WEAR);
+    crashReputation(this.progress);
+    saveProgress(this.progress);
     setTimeout(() => {
       if (this.state === 'crashed') this.menus.showCrash(msg, canContinue);
     }, 1600);
@@ -541,10 +629,18 @@ export class Game {
     const par = (this.path.length / 1000) * 144;
     const score = Math.max(0, Math.round(earnings + avg * 12 + this.bus.health * 6 + Math.max(0, par - r.time) * 2 - r.leftBehind * 150));
     const rid = activeRoute().id;
-    const prevBest = this.progress.bestByRoute?.[rid] ?? 0;
+    const bestKey = this.dailyKey ?? rid;
+    const prevBest = this.progress.bestByRoute?.[bestKey] ?? 0;
     const newBest = score > prevBest;
-    this.progress.bestByRoute = { ...(this.progress.bestByRoute ?? {}), [rid]: Math.max(prevBest, score) };
+    this.progress.bestByRoute = { ...(this.progress.bestByRoute ?? {}), [bestKey]: Math.max(prevBest, score) };
     this.progress.bestScore = Math.max(this.progress.bestScore, score);
+    // career: rating, reputation, medal, wallet, wear
+    const rating = runRating(avg, r.time <= par, r.leftBehind, r.penalties);
+    updateReputation(this.progress, rating);
+    const medal = medalFor(rating);
+    const newMedal = awardMedal(this.progress, rid, medal);
+    this.progress.wallet = Math.max(0, this.progress.wallet + earnings);
+    this.progress.busWear[this.bus.typeId] = Math.max(0, Math.round(this.bus.health));
     this.hud.setBreak(null);
     this.conductor.say('final', { dest: this.destStop }, { prio: 5, cooldown: 60 });
     this.audio.slap(2);
@@ -565,6 +661,13 @@ export class Game {
       arrival: this.clockText(),
       route: activeRoute().name,
       leftBehind: r.leftBehind,
+      rating,
+      medal,
+      newMedal,
+      reputation: this.progress.reputation,
+      wallet: this.progress.wallet,
+      wear: this.bus.health,
+      daily: this.daily,
     };
     setTimeout(() => this.menus.showComplete(summary), 900);
   }
@@ -806,7 +909,12 @@ export class Game {
       }
     } else if (!bus.doorsOpen) run.doorsWarned = false;
     if (decel > 4.3) this.conductor.say('hardBrake', {}, { cooldown: 20 });
-    else if (lat > 3.7 && fwd) this.conductor.say('hardTurn', {}, { cooldown: 25 });
+    else if (lat > 3.7 && fwd) {
+      // only blame the ghumti if the road actually bends here (radius < ~150 m)
+      let k = 0;
+      for (let o = -20; o <= 20; o += 10) k = Math.max(k, Math.abs(this.path.curvAt(bus.s + o)));
+      this.conductor.say(k > 1 / 150 ? 'hardTurn' : 'swerve', {}, { cooldown: 25 });
+    }
     if (decel < 1.5 && lat < 1.8 && !scraping) run.comfort += (G.comfortRecoverPerSec + (this.radio.on ? 0.3 : 0)) * dt;
 
     // clock: waiting at a stop passes time too; breaks jump it forward
