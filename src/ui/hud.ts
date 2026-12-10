@@ -21,6 +21,8 @@ export interface HudData {
   fuel: number; // 0..1
   brakeTemp: number; // 0..1
   engineTemp: number; // 0.3..1
+  overload: boolean; // standing riders allowed
+  paxMix: string; // tooltip: who's aboard
 }
 
 export interface BreakHud {
@@ -47,6 +49,7 @@ export class Hud {
   onRadio?: () => void;
   onSkipBreak?: () => void;
   onAutopilot?: () => void;
+  onOverload?: () => void;
   private apText = '';
 
   constructor() {
@@ -55,7 +58,7 @@ export class Hud {
     r.innerHTML = `
       <div id="hud-left" class="hud-panel">
         <div class="stat"><span class="ico">💰</span><span id="h-money">रु 0</span></div>
-        <div class="stat"><span class="ico">👥</span><span id="h-pax">0</span><small id="h-cap">/40</small></div>
+        <div class="stat clickable" id="h-paxrow" title="Passengers. Click (or O) to let the conductor pack in standing riders"><span class="ico">👥</span><span id="h-pax">0</span><small id="h-cap">/40</small><small id="h-over"></small></div>
         <div class="stat"><span class="ico">🔧</span><div class="bar"><i id="h-health"></i></div></div>
         <div class="stat"><span class="ico">🕖</span><span id="h-clock">7:00 AM</span></div>
         <div class="stat" title="Hunger: stop at a hotel for tea / khana"><span class="ico">🍛</span><div class="bar"><i id="h-hunger"></i></div></div>
@@ -95,7 +98,7 @@ export class Hud {
       <div id="keys-hint" class="hud-panel">
         <b>W</b><b>S</b> drive/brake (<b>⇧</b> gentle) · <b>A</b><b>D</b> steer · <b>␣</b> handbrake<br/>
         <b>X</b><b>Z</b> gear up/down · <b>1</b>-<b>5</b> <b>R</b> <b>N</b> · <b>M</b> auto/manual<br/>
-        <b>H</b> horn · <b>E</b> doors · <b>G</b> radio · <b>C</b> camera · <b>V</b> look around · <b>I</b> autopilot · <b>P</b> pause
+        <b>H</b> horn · <b>E</b> doors · <b>O</b> pack riders · <b>G</b> radio · <b>C</b> camera · <b>V</b> look around · <b>I</b> autopilot · <b>P</b> pause
       </div>
       <div id="radio-chip" class="hud-panel hidden"></div>
       <div id="ai-chip" class="hud-panel hidden"></div>
@@ -110,7 +113,7 @@ export class Hud {
     `;
     document.body.appendChild(r);
     this.root = r;
-    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row']) {
+    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-fill', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over']) {
       this.el[id] = r.querySelector('#' + id) as HTMLElement;
     }
     this.needle = r.querySelector('#h-needle') as SVGLineElement;
@@ -121,6 +124,7 @@ export class Hud {
     this.el['h-radio'].addEventListener('click', () => this.onRadio?.());
     this.el['br-skip'].addEventListener('click', () => this.onSkipBreak?.());
     this.el['h-ai'].addEventListener('click', () => this.onAutopilot?.());
+    this.el['h-paxrow'].addEventListener('click', () => this.onOverload?.());
   }
 
   /** Now-playing chip (null = radio off). */
@@ -225,6 +229,9 @@ export class Hud {
     this.el['h-brakes-row'].classList.toggle('alarm', d.brakeTemp > 0.6);
     this.el['h-pax'].textContent = String(d.passengers);
     this.el['h-cap'].textContent = '/' + d.capacity;
+    this.el['h-over'].textContent = d.overload ? ' +🧍' : '';
+    this.el['h-paxrow'].classList.toggle('over', d.passengers > d.capacity);
+    if (this.el['h-paxrow'].title !== d.paxMix) this.el['h-paxrow'].title = d.paxMix;
     const h = this.el['h-health'];
     h.style.width = `${Math.max(0, d.health)}%`;
     h.style.background = d.health > 60 ? 'var(--leaf)' : d.health > 30 ? 'var(--marigold)' : 'var(--crimson)';

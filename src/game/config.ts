@@ -102,6 +102,18 @@ export const CONFIG = {
     bikeSpeed: 14,
     maxLateralAccel: 2.4,
     collisionPenalty: 300, // rupees
+    // mix: the rest is oncoming trucks / jeeps / bikes
+    animalChance: 0.1, // cows, goats, dogs on the road
+    sameWayChance: 0.2, // tractors, laden trucks and rival micros going your way
+    ladenTruckSpeed: 6,
+    tractorSpeed: 4.2,
+    microSpeed: 12.5,
+    microDwell: 5, // s the rival micro sits at a stop
+    yieldSec: 8, // a honked-at tractor / truck keeps to the edge this long
+    oneLaneWidth: 5.8, // road narrower than this: big trucks can't pass, someone must back up
+    standoffWait: 2.5, // s both stopped before the truck reverses
+    reverseSpeed: 2.5,
+    animalPenalty: { cow: 2500, goat: 800, dog: 300 } as Record<string, number>,
   },
 
   gameplay: {
@@ -121,6 +133,9 @@ export const CONFIG = {
     brakeComfortThreshold: 2.6, // m/s² decel before comfort drops
     lateralComfortThreshold: 2.4, // m/s²
     doorsOpenMovingPenalty: 8, // comfort / s when driving with doors open
+    overloadMul: 1.35, // standing room when the conductor packs them in (O)
+    overloadFinePer: 120, // रु per extra rider at a police check post
+    flaggerChance: 0.5, // chance someone waves the bus down on a stretch between stops
   },
 
   // tea / khana stops (src/game/routes.ts marks which stops have a hotel)

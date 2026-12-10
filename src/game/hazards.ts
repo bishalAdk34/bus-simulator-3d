@@ -14,7 +14,8 @@ export type HazardEvent =
   | { type: 'fine'; amount: number; text: string }
   | { type: 'ok'; text: string }
   | { type: 'thud'; severity: number } // 0..1
-  | { type: 'crowd' };
+  | { type: 'crowd' }
+  | { type: 'checkpost' }; // the bus passed the police booth (overloading is checked by the game)
 
 const WARN: Record<SetPiece['kind'], (sp: SetPiece) => string> = {
   roadworks: () => '🚧 सडक निर्माण · Road works ahead: one lane of loose gravel. Slow down!',
@@ -71,6 +72,7 @@ export class Hazards {
         const key = `cp${booth}`;
         if (crossed(booth) && !this.passed.has(key)) {
           this.passed.add(key);
+          this.events.push({ type: 'checkpost' });
           if (kmh > 12) this.events.push({ type: 'fine', amount: 300, text: '🚓 Police whistle! You drove through the check post. Fine −रु 300' });
           else this.events.push({ type: 'ok', text: '🚓 Police: "ठिक छ, जानुस्!" (All good, go on)' });
         }

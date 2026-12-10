@@ -7,14 +7,35 @@ import { Rng } from '../utils/rng';
 import { nearHeight } from '../scenery/terrain';
 import { BREAK_INFO, type BreakKind } from './routes';
 
+/** Who is riding: changes the fare, the tip and how much bumps upset them. */
+export type PaxType = 'regular' | 'student' | 'elderly' | 'tourist' | 'farmer';
+export const PAX: Record<PaxType, { icon: string; name: string; weight: number; fareMul: number; tipMul: number; comfortMul: number; cargo: number }> = {
+  regular: { icon: '🧑', name: 'passenger', weight: 0.5, fareMul: 1, tipMul: 1, comfortMul: 1, cargo: 0 },
+  student: { icon: '🎒', name: 'student (half fare)', weight: 0.16, fareMul: 0.5, tipMul: 0.3, comfortMul: 0.8, cargo: 0 },
+  elderly: { icon: '👵', name: 'elderly passenger (drive gently)', weight: 0.12, fareMul: 1, tipMul: 1.2, comfortMul: 2, cargo: 0 },
+  tourist: { icon: '📷', name: 'tourist (tips well)', weight: 0.1, fareMul: 1.5, tipMul: 2.2, comfortMul: 1.2, cargo: 0 },
+  farmer: { icon: '🌾', name: 'farmer with sacks on the roof', weight: 0.12, fareMul: 1, tipMul: 0.6, comfortMul: 0.8, cargo: 150 },
+};
+
 export interface Rider {
   dest: number; // stop index
   boardKm: number; // real km where they got on (fares use real distance)
+  type: PaxType;
+}
+
+/** Someone waving the bus down between stops. */
+interface Flagger {
+  s: number;
+  count: number;
+  people: Person[];
+  state: 'idle' | 'shown' | 'boarding' | 'done';
 }
 
 export type StopEvent =
-  | { type: 'fare'; fare: number; tip: number }
-  | { type: 'boarded' }
+  | { type: 'fare'; fare: number; tip: number; pax: PaxType; cargo: number }
+  | { type: 'boarded'; pax?: PaxType }
+  | { type: 'flagger' }
+  | { type: 'flagPickup'; count: number }
   | { type: 'arrive'; stop: StopInfo; index: number }
   | { type: 'served'; stop: StopInfo; index: number }
   | { type: 'missed'; stop: StopInfo; index: number; stranded: number }
@@ -58,6 +79,11 @@ export class StopManager {
   lastServedS: number;
   /** clock minutes that passed this frame because of a break */
   minutesGained = 0;
+  /** the conductor crams in standing passengers past the seat count */
+  overload = false;
+  private flaggers: Flagger[] = [];
+  /** waiting passengers a rival micro took, per stop index */
+  private stolen = new Map<number, number>();
 
   constructor(private path: RoadPath, scene: THREE.Scene) {
     scene.add(this.group);
@@ -68,6 +94,11 @@ export class StopManager {
   private clearPeople() {
     for (const p of [...this.waiting, ...this.walkers]) this.group.remove(p.group);
     for (const p of this.brk?.walkers ?? []) this.group.remove(p.group);
+    for (const f of this.flaggers) for (const p of f.people) this.group.remove(p.group);
+    for (const f of this.flaggers) {
+      f.people = [];
+      if (f.state !== 'done') f.state = 'idle';
+    }
     this.waiting = [];
     this.walkers = [];
     this.exchange = null;
@@ -84,8 +115,136 @@ export class StopManager {
     this.lastServedS = this.path.stops[0].s + 10;
     const n = this.path.stops.length;
     for (let k = 0; k < CONFIG.gameplay.startPassengers; k++) {
-      this.riders.push({ dest: 1 + Math.floor(this.rng.next() * (n - 1)), boardKm: this.path.stops[0].km });
+      this.riders.push({ dest: 1 + Math.floor(this.rng.next() * (n - 1)), boardKm: this.path.stops[0].km, type: this.rollPax() });
     }
+    this.stolen.clear();
+    this.makeFlaggers();
+  }
+
+  private rollPax(): PaxType {
+    let r = this.rng.next();
+    for (const [k, v] of Object.entries(PAX) as [PaxType, (typeof PAX)[PaxType]][]) {
+      r -= v.weight;
+      if (r <= 0) return k;
+    }
+    return 'regular';
+  }
+
+  /** Seats, plus standing room when the conductor is packing them in. */
+  get maxRiders(): number {
+    const c = CONFIG.gameplay.capacity;
+    return this.overload ? Math.round(c * CONFIG.gameplay.overloadMul) : c;
+  }
+
+  /** Riders over the seat count (standing / on the roof). */
+  get overloaded(): number {
+    return Math.max(0, this.riders.length - CONFIG.gameplay.capacity);
+  }
+
+  /** How touchy the passengers are about bumps (elderly riders, people standing). */
+  get comfortSensitivity(): number {
+    if (this.riders.length === 0) return 1;
+    let sum = 0;
+    for (const r of this.riders) sum += PAX[r.type].comfortMul;
+    return (sum / this.riders.length) * (1 + 0.012 * this.overloaded);
+  }
+
+  /** Counts of each kind of rider aboard (for the HUD tooltip). */
+  get mix(): Partial<Record<PaxType, number>> {
+    const m: Partial<Record<PaxType, number>> = {};
+    for (const r of this.riders) m[r.type] = (m[r.type] ?? 0) + 1;
+    return m;
+  }
+
+  /** A rival micro got to stop k first and took some of the people waiting there. */
+  rivalTake(k: number): number {
+    if (k < this.next) return 0;
+    const n = 1 + Math.floor(this.rng.next() * 3);
+    if (this.spawnedFor === k && k === this.next && !this.exchange) {
+      const gone = this.waiting.splice(0, Math.min(n, this.waiting.length));
+      for (const p of gone) this.group.remove(p.group);
+      return gone.length;
+    }
+    if (this.spawnedFor === k) return 0;
+    this.stolen.set(k, (this.stolen.get(k) ?? 0) + n);
+    return n;
+  }
+
+  /** Roughly every other stretch, someone between stops flags the bus down. */
+  private makeFlaggers() {
+    for (const f of this.flaggers) for (const p of f.people) this.group.remove(p.group);
+    this.flaggers = [];
+    const st = this.path.stops;
+    for (let k = 0; k < st.length - 1; k++) {
+      const a = st[k].s + 90;
+      const b = st[k + 1].s - 90;
+      if (b - a < 300 || !this.rng.chance(CONFIG.gameplay.flaggerChance)) continue;
+      const s = a + this.rng.range(0.25, 0.75) * (b - a);
+      if (this.path.setPieces.some((sp) => s > sp.s0 - 30 && s < sp.s1 + 30)) continue;
+      this.flaggers.push({ s, count: 1 + Math.floor(this.rng.next() * 2), people: [], state: 'idle' });
+    }
+  }
+
+  /** A flagger the bus is near enough to pick up (stopped beside them). */
+  private flaggerAt(bus: Bus): Flagger | null {
+    for (const f of this.flaggers) if (f.state === 'shown' && Math.abs(bus.s - f.s) < 14 && bus.d < 0.5) return f;
+    return null;
+  }
+
+  private updateFlaggers(dt: number, bus: Bus) {
+    const out = { x: 0, z: 0 };
+    for (const f of this.flaggers) {
+      if (f.state === 'idle' && f.s - bus.s < 320 && f.s - bus.s > 60) {
+        f.state = 'shown';
+        for (let q = 0; q < f.count; q++) {
+          const p = new Person(this.rng);
+          const i = this.path.idx(f.s + q * 1.2);
+          const hw = this.path.width[i] * 0.5;
+          const y = nearHeight(this.path, i, -(hw + 0.8), out);
+          p.group.position.set(out.x, y, out.z);
+          p.group.rotation.y = Math.atan2(this.path.tz[i], -this.path.tx[i]) + Math.PI * 0.5; // facing the road
+          p.userData.pax = this.rollPax();
+          this.group.add(p.group);
+          f.people.push(p);
+        }
+        this.events.push({ type: 'flagger' });
+      }
+      if (f.state === 'shown' && bus.s > f.s + 40) {
+        // drove past them
+        for (const p of f.people) this.group.remove(p.group);
+        f.people = [];
+        f.state = 'done';
+      }
+    }
+    const f = this.flaggerAt(bus);
+    if (f && bus.doorsOpen && Math.abs(bus.speed) < CONFIG.gameplay.stopMaxSpeed && !this.exchange) {
+      f.state = 'boarding';
+      const room = Math.max(0, this.maxRiders - this.riders.length);
+      const boarding = f.people.slice(0, room);
+      for (const p of f.people.slice(room)) this.group.remove(p.group);
+      let got = 0;
+      let arrived = 0;
+      for (const p of boarding) {
+        p.walkTo(this.doorWorld(bus, 0.25), () => {
+          this.group.remove(p.group);
+          this.walkers = this.walkers.filter((w) => w !== p);
+          if (bus.doorsOpen) {
+            const n = this.path.stops.length;
+            this.riders.push({ dest: Math.min(n - 1, this.next + Math.floor(this.rng.next() * (n - this.next))), boardKm: this.path.realKmAt(f.s), type: (p.userData.pax as PaxType) ?? 'regular' });
+            got++;
+            this.events.push({ type: 'boarded', pax: p.userData.pax as PaxType });
+          }
+          if (++arrived === boarding.length) {
+            this.events.push({ type: 'flagPickup', count: got });
+            f.state = 'done';
+          }
+        });
+        this.walkers.push(p);
+      }
+      f.people = [];
+      if (boarding.length === 0) f.state = 'done';
+    }
+    void dt;
   }
 
   /** Continue after a crash: resume at the last served stop. */
@@ -215,7 +374,7 @@ export class StopManager {
   private spawnWaiting(k: number) {
     const st = this.path.stops[k];
     const last = k === this.path.stops.length - 1;
-    const count = last ? 0 : 2 + Math.floor(this.rng.next() * 5);
+    const count = last ? 0 : Math.max(0, 2 + Math.floor(this.rng.next() * 5) - (this.stolen.get(k) ?? 0));
     const out = { x: 0, z: 0 };
     for (let q = 0; q < count; q++) {
       const p = new Person(this.rng);
@@ -227,6 +386,7 @@ export class StopManager {
       p.group.position.set(out.x, y, out.z);
       p.group.rotation.y = Math.atan2(this.path.tz[i], -this.path.tx[i]) + Math.PI + this.rng.range(-0.6, 0.6);
       p.dest = k + 1 + Math.floor(this.rng.next() * (this.path.stops.length - 1 - k));
+      p.userData.pax = this.rollPax();
       this.group.add(p.group);
       this.waiting.push(p);
     }
@@ -361,6 +521,8 @@ export class StopManager {
     const st = this.current;
     for (const p of this.walkers) p.update(dt);
     for (const p of this.waiting) p.update(dt);
+    for (const f of this.flaggers) for (const p of f.people) p.update(dt);
+    this.updateFlaggers(dt, bus);
     if (!st) return;
     // spawn villagers as the bus approaches
     if (this.spawnedFor !== this.next && st.s - bus.s < 380) this.spawnWaiting(this.next);
@@ -381,7 +543,7 @@ export class StopManager {
     const last = this.next === this.path.stops.length - 1;
     if (!this.exchange && bus.doorsOpen && stopped && this.inZone(bus)) {
       const off = this.riders.filter((r) => r.dest <= this.next).length;
-      const space = CONFIG.gameplay.capacity - (this.riders.length - off);
+      const space = this.maxRiders - (this.riders.length - off);
       this.exchange = { queueOff: off, queueOn: this.waiting.slice(0, Math.max(0, space)), t: 0.6, active: true, boarding: 0 };
       this.events.push({ type: 'arrive', stop: st, index: this.next });
     }
@@ -399,10 +561,11 @@ export class StopManager {
             const idx = this.riders.findIndex((r) => r.dest <= this.next);
             const r = this.riders.splice(idx, 1)[0];
             const km = Math.max(1, Math.abs(st.km - r.boardKm));
-            const fare = Math.round(CONFIG.gameplay.baseFare + CONFIG.gameplay.farePerRealKm * km);
-            const tip = Math.round(fare * CONFIG.gameplay.maxTipFraction * Math.max(0, (comfort - 30) / 70));
+            const px = PAX[r.type] ?? PAX.regular;
+            const fare = Math.round((CONFIG.gameplay.baseFare + CONFIG.gameplay.farePerRealKm * km) * px.fareMul);
+            const tip = Math.round(fare * CONFIG.gameplay.maxTipFraction * px.tipMul * Math.max(0, (comfort - 30) / 70));
             this.carried++;
-            this.events.push({ type: 'fare', fare, tip });
+            this.events.push({ type: 'fare', fare: fare + px.cargo, tip, pax: r.type, cargo: px.cargo });
             // walk off toward the village
             const p = new Person(this.rng);
             const start = this.doorWorld(bus, 0.3);
@@ -428,8 +591,9 @@ export class StopManager {
               this.group.remove(p.group);
               this.waiting = this.waiting.filter((w) => w !== p);
               if (bus.doorsOpen) {
-                this.riders.push({ dest: p.dest, boardKm });
-                this.events.push({ type: 'boarded' });
+                const pax = (p.userData.pax as PaxType) ?? 'regular';
+                this.riders.push({ dest: p.dest, boardKm, type: pax });
+                this.events.push({ type: 'boarded', pax });
               }
             });
             this.walkers.push(p);
@@ -484,6 +648,12 @@ export class StopManager {
     if (!st) return null;
     const dist = st.s - bus.s;
     const doorKey = mobile ? '🚪' : 'E';
+    const fl = this.flaggerAt(bus);
+    if (fl && !this.exchange) {
+      if (Math.abs(bus.speed) >= CONFIG.gameplay.stopMaxSpeed) return { text: '🙋 Someone is waving the bus down: stop beside them', ok: false };
+      if (!bus.doorsOpen) return { text: `🙋 Open the doors (${doorKey}) to pick them up`, ok: true };
+    }
+    if (this.flaggers.some((f) => f.state === 'boarding')) return { text: '🙋 Getting on…', ok: true };
     const b = this.brk;
     if (b) {
       const info = BREAK_INFO[b.kind];

@@ -31,6 +31,7 @@ const wrap = (a: number) => {
 export class Autopilot {
   /** Game asks the bot to wait at the stop (e.g. filling up at a petrol pump). */
   holdAtStop: () => boolean = () => false;
+  private honkedAt = new WeakSet<object>();
   on = false;
   /** last target speed (m/s), for the HUD badge */
   target = 0;
@@ -161,9 +162,40 @@ export class Autopilot {
     // vehicle still overlaps our lane, ease up to it and creep past (it squeezes over too)
     let squeeze = false;
     let blocked = false;
+    let overtakeD: number | null = null;
+    const oncomingNear = this.traffic.vehicles.some((t) => t.dir < 0 && t.s - bus.s > -10 && t.s - bus.s < 160);
     for (const t of this.traffic.vehicles) {
       const gap = t.s - bus.s - (t.len + B.length) / 2; // bumper to bumper
+      if (t.dir > 0 && gap > -(t.len + B.length) - 6 && gap < 50) {
+        // going our way in our lane: follow, honk so it pulls over, then pass on the right
+        // (decided on position along the road only, so the choice can't flip-flop mid-pass)
+        const side = Math.min(hw - B.width / 2 - 0.3, t.d + (t.wid + B.width) / 2 + 0.6);
+        const canPass = this.traffic.yielding(t) && hw > 2.6 && side > t.d + (t.wid + B.width) / 2 + 0.2;
+        if (canPass && (!oncomingNear || gap < 0)) {
+          overtakeD = overtakeD === null ? side : Math.max(overtakeD, side);
+          vT = Math.min(vT, 8);
+        } else if (gap > -2) {
+          if (!this.traffic.yielding(t) && gap < 35 && !this.honkedAt.has(t)) {
+            this.honkedAt.add(t);
+            this.honk();
+          }
+          vT = Math.min(vT, Math.max(0, t.speed * 0.9 + (gap - 8) * 0.3));
+        }
+        continue;
+      }
       if (gap < -2 || gap > 120) continue;
+      if (t.dir === 0) {
+        // an animal on the road: slow, honk, wait for it to wander off
+        const clear = Math.abs(t.d - bus.d) - (t.wid + B.width) / 2;
+        if (clear < 0.4 && gap < 50) {
+          if (!this.traffic.yielding(t) && gap < 40 && !this.honkedAt.has(t)) {
+            this.honkedAt.add(t);
+            this.honk();
+          }
+          vT = Math.min(vT, Math.max(0, (gap - 6) * 0.3));
+        }
+        continue;
+      }
       squeeze = true;
       if (hw < 3.2 && gap < 80) vT = Math.min(vT, 6);
       const clear = Math.abs(t.d - bus.d) - (t.wid + B.width) / 2; // side clearance (they hit below −0.15)
@@ -191,7 +223,7 @@ export class Autopilot {
 
     // ---------------- steering ----------------
     // keep left; with oncoming traffic about, hug the left edge (wheels on the shoulder if needed)
-    const dT = squeeze ? -clamp(hw - 1.15, 0.9, 2.0) : -clamp(hw - 1.6, 1.0, 2.1);
+    const dT = overtakeD ?? (squeeze ? -clamp(hw - 1.15, 0.9, 2.0) : -clamp(hw - 1.6, 1.0, 2.1));
     this.laneTarget = dT;
     // Stanley-style: curvature feed-forward (a little ahead, for the slow steering rack)
     // + heading error + cross-track error

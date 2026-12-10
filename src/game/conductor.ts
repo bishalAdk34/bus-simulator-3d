@@ -137,6 +137,45 @@ const LINES: Record<string, LineDef> = {
     who: 'conductor',
     v: [['{dest} आइपुग्यो! सबै झर्नुस्, सामान नबिर्सनुस्!', '{destR} aaipugyo! Sabai jharnus, saman nabirsanus!']],
   },
+  // ---- road and passengers ----
+  tourist: {
+    who: 'conductor',
+    v: [['वेलकम सर! नमस्ते! पछाडि सिट छ।', 'Welcome sir! Namaste! Pachhadi seat chha.']],
+  },
+  elderly: {
+    who: 'conductor',
+    v: [['हजुरआमा बस्नुस्, बिस्तारै चलाउनुस् है दाइ!', 'Hajurama basnus, bistarai chalaunus hai dai!']],
+  },
+  student: {
+    who: 'passenger',
+    v: [['स्टुडेन्ट हो दाइ, आधा भाडा!', 'Student ho dai, aadha bhada!']],
+  },
+  flagger: {
+    who: 'conductor',
+    v: [['रोक्नुस् दाइ! बाटोमा मान्छे हात हल्लाउँदैछ!', 'Roknus dai! Bato ma manchhe haat hallaudaichha!']],
+  },
+  cow: {
+    who: 'conductor',
+    v: [['गाई! गाई! हर्न बजाउनुस्, नठोक्नुस्!', 'Gai! Gai! Horn bajaunus, nathoknus!']],
+  },
+  standoff: {
+    who: 'conductor',
+    v: [
+      ['ट्रक आयो, बाटो साँघुरो छ! पर्खनुस् कि हर्न बजाउनुस्!', 'Truck aayo, bato sanghuro chha! Parkhanus ki horn bajaunus!'],
+    ],
+  },
+  rival: {
+    who: 'conductor',
+    v: [['त्यो माइक्रोले हाम्रो प्यासेन्जर लग्यो! छिटो!', 'Tyo micro le hamro passenger lagyo! Chhito!']],
+  },
+  overloadOn: {
+    who: 'conductor',
+    v: [['पछाडि सर्नुस्, ठाउँ छ! छत माथि पनि!', 'Pachhadi sarnus, thau chha! Chhat mathi pani!']],
+  },
+  sideDinus: {
+    who: 'conductor',
+    v: [['साइड दिनुस्! ल, जाम!', 'Side dinus! La, jaam!']],
+  },
   // ---- weather ----
   rainStart: {
     who: 'passenger',

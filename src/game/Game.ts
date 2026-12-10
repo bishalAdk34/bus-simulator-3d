@@ -9,6 +9,7 @@ import { RainFx } from '../scenery/rain';
 import { roadMaterial } from '../road/roadMesh';
 import { setVehicleLights } from '../traffic/vehicles';
 import { Weather, WEATHER_INFO, type WeatherKind } from './weather';
+import { PAX, type PaxType } from './stops';
 import { Mountains } from '../scenery/mountains';
 import { decorateTrees } from '../scenery/trees';
 import { decorateVillages } from '../scenery/village';
@@ -77,6 +78,7 @@ interface RunStats {
   lastBreakIdx: number; // stop index of the last tea / khana break taken
   musicAskedAt: number; // run time a passenger asked for music
   leftBehind: number;
+  cowHit: boolean;
   fuelCost: number;
   tyreT: number; // seconds the conductor has spent on the current flat
   emptyT: number; // seconds stood still with a dry tank
@@ -190,6 +192,7 @@ export class Game {
     this.hud.onRadio = () => this.input.fire('radio');
     this.hud.onSkipBreak = () => this.input.fire('skipBreak');
     this.hud.onAutopilot = () => this.input.fire('autopilot');
+    this.hud.onOverload = () => this.input.fire('overload');
     this.radio = new Radio(this.audio);
     this.conductor.onShow = (who, ne, roman) => this.hud.say(who, ne, roman);
     this.conductor.onHide = () => this.hud.hideSay();
@@ -396,6 +399,7 @@ export class Game {
       lastBreakIdx: -1,
       musicAskedAt: -1e9,
       leftBehind: 0,
+      cowHit: false,
       fuelCost: 0,
       tyreT: 0,
       emptyT: 0,
@@ -498,6 +502,7 @@ export class Game {
     this.bus.fuel = 1;
     this.bus.tankRange = Math.max(CONFIG.mechanics.tankMinRange, this.path.length * CONFIG.mechanics.tankRangeFrac);
     this.pumps = this.pumpStops();
+    this.stops.overload = false;
     this.startWeather();
     CONFIG.gameplay.farePerRealKm = this.baseFare * (this.settings.timeOfDay === 'night' ? 1 + CONFIG.weather.nightFareBonus : 1);
     this.hazards.reset(this.bus.s);
@@ -669,7 +674,7 @@ export class Game {
     this.progress.bestByRoute = { ...(this.progress.bestByRoute ?? {}), [bestKey]: Math.max(prevBest, score) };
     this.progress.bestScore = Math.max(this.progress.bestScore, score);
     // career: rating, reputation, medal, wallet, wear
-    const rating = runRating(avg, r.time <= par, r.leftBehind, r.penalties);
+    const rating = Math.max(0, runRating(avg, r.time <= par, r.leftBehind, r.penalties) - (r.cowHit ? 1 : 0)); // word travels fast
     updateReputation(this.progress, rating);
     const medal = medalFor(rating);
     const newMedal = awardMedal(this.progress, rid, medal);
@@ -802,6 +807,18 @@ export class Game {
       if (a === 'horn') {
         this.checkHornBonus();
         this.stops.hurry();
+        this.traffic.honk();
+      }
+      if (a === 'overload') {
+        this.stops.overload = !this.stops.overload;
+        if (this.stops.overload) this.conductor.say('overloadOn', {}, { cooldown: 20 });
+        this.hud.toast(
+          this.stops.overload
+            ? `🧍 Conductor packs in standing riders (up to ${this.stops.maxRiders}): more fares, unhappier passengers, police fine ${rupees(CONFIG.gameplay.overloadFinePer)} each extra`
+            : '🪑 Seated passengers only',
+          'info',
+          3500,
+        );
       }
       if (a === 'radio') this.toggleRadio();
       if (a === 'skipBreak') this.stops.skipBreak();
@@ -853,7 +870,20 @@ export class Game {
     // traffic
     this.traffic.update(dt, bus);
     for (const e of this.traffic.events) {
-      if (e.type === 'collision') {
+      if (e.type === 'collision' && (e.kind === 'cow' || e.kind === 'goat' || e.kind === 'dog')) {
+        const fine = CONFIG.traffic.animalPenalty[e.kind] ?? 300;
+        run.penalties += fine;
+        run.comfort -= e.kind === 'cow' ? 25 : 10;
+        bus.health -= e.kind === 'cow' ? 8 : 2;
+        bus.speed *= e.kind === 'cow' ? 0.4 : 0.85;
+        this.audio.crash(e.kind === 'cow' ? 0.7 : 0.3);
+        this.hud.toast(
+          e.kind === 'cow' ? `🐄 You hit a cow! Villagers demand compensation: −${rupees(fine)}` : `${e.kind === 'goat' ? '🐐' : '🐕'} You hit a ${e.kind}! Its owner wants −${rupees(fine)}`,
+          'bad',
+          3500,
+        );
+        if (e.kind === 'cow') this.run.cowHit = true;
+      } else if (e.type === 'collision') {
         const dmg = CONFIG.bus.collisionDamage * clamp(e.impact / 8, 0.4, 2);
         bus.health -= dmg;
         run.penalties += CONFIG.traffic.collisionPenalty;
@@ -867,6 +897,28 @@ export class Game {
           return;
         }
       } else if (e.type === 'honk') this.audio.otherHorn(e.dist);
+      else if (e.type === 'standoff') {
+        if (e.phase === 'blocked') {
+          this.conductor.say('standoff', {}, { prio: 3, cooldown: 30 });
+          this.hud.toast('🚛 One-lane road! A truck is blocking: wait or honk and it will back up', 'info', 3500);
+        } else this.hud.toast('🚛 The truck is reversing to a wider spot. Wait for it', 'good', 2500);
+      } else if (e.type === 'yield') {
+        if (e.kind === 'tractor' || e.kind === 'truck') {
+          this.conductor.say('sideDinus', {}, { cooldown: 25 });
+          this.hud.toast(`${e.kind === 'tractor' ? '🚜' : '🚛'} Pulling over to let you pass. Overtake when the road ahead is clear`, 'info', 2400);
+        }
+      } else if (e.type === 'rivalStop') {
+        const st = this.path.stops[e.stop];
+        const n = st && e.stop >= this.stops.next ? this.stops.rivalTake(e.stop) : 0;
+        if (n > 0) {
+          this.conductor.say('rival', {}, { prio: 3, cooldown: 40 });
+          this.hud.toast(`🚐 A rival micro got to ${st.name} first and took ${n} of your passengers! Overtake it`, 'bad', 3500);
+        }
+      }
+    }
+    // a cow on the road ahead: the conductor shouts
+    for (const v of this.traffic.vehicles) {
+      if (v.kind === 'cow' && !v.flee && v.s - bus.s > 20 && v.s - bus.s < 90) this.conductor.say('cow', {}, { prio: 3, cooldown: 45 });
     }
 
     // stops & passengers
@@ -885,6 +937,13 @@ export class Game {
         this.conductor.say('bump', {}, { cooldown: 10 });
         this.hud.toast('Thud! Speed breaker: passengers flew out of their seats', 'bad', 2200);
         if (e.severity > 0.5 && Math.random() < CONFIG.mechanics.punctureBreakerChance) this.onPuncture();
+      } else if (e.type === 'checkpost') {
+        const extra = this.stops.overloaded;
+        if (extra > 0) {
+          const fine = extra * CONFIG.gameplay.overloadFinePer;
+          run.penalties += fine;
+          this.hud.toast(`🚓 Overloaded! ${extra} riders over the seat count: fine −${rupees(fine)}`, 'bad', 3500);
+        }
       } else if (e.type === 'crowd') {
         run.comfort -= 4;
         this.hud.toast('People on the road! Slow down and honk', 'bad', 2200);
@@ -897,7 +956,8 @@ export class Game {
         run.fares += e.fare;
         run.tips += e.tip;
         this.audio.coin();
-        this.hud.toast(`+${rupees(e.fare)}${e.tip > 0 ? `  (+${e.tip} tip)` : ''}`, 'good');
+        const icon = e.pax !== 'regular' ? `${PAX[e.pax].icon} ` : '';
+        this.hud.toast(`${icon}+${rupees(e.fare)}${e.tip > 0 ? `  (+${e.tip} tip)` : ''}${e.cargo ? ` incl. ${rupees(e.cargo)} for the sacks` : ''}`, 'good');
       } else if (e.type === 'served') {
         const nxt = this.path.stops[e.index + 1];
         this.audio.chime();
@@ -920,7 +980,18 @@ export class Game {
         }
         if (!e.stop.break && e.stop.kind !== 'end') this.conductor.say('arrive', { place: e.stop }, { prio: 3 });
       } else if (e.type === 'boarded') {
-        this.conductor.say('boarding', {}, { cooldown: 40 });
+        const pax: PaxType = e.pax ?? 'regular';
+        if (pax === 'tourist') this.conductor.say('tourist', {}, { cooldown: 60 });
+        else if (pax === 'elderly') this.conductor.say('elderly', {}, { cooldown: 60 });
+        else if (pax === 'student') this.conductor.say('student', {}, { cooldown: 60 });
+        else this.conductor.say('boarding', {}, { cooldown: 40 });
+        if (pax !== 'regular' && pax !== 'student') this.hud.toast(`${PAX[pax].icon} ${/^[aeiou]/.test(PAX[pax].name) ? 'An' : 'A'} ${PAX[pax].name} got on`, 'info', 2200);
+      } else if (e.type === 'flagger') {
+        this.conductor.say('flagger', {}, { prio: 3, cooldown: 20 });
+        this.hud.toast('🙋 Someone is waving the bus down ahead: stop beside them and open the doors', 'info', 3200);
+      } else if (e.type === 'flagPickup') {
+        this.audio.slap(2);
+        this.hud.toast(`🙋 Picked up ${e.count} from the roadside. Close the doors and go`, 'good', 2400);
       } else if (e.type === 'breakStart') {
         const info = BREAK_INFO[e.kind];
         run.lastBreakIdx = this.stops.next;
@@ -949,7 +1020,8 @@ export class Game {
     // passenger comfort
     const fwd = bus.speed > 0.5;
     const decel = fwd ? -bus.longAccel : 0;
-    const cm = this.comfortMul;
+    const cm = this.comfortMul * this.stops.comfortSensitivity;
+    run.comfort -= 0.05 * this.stops.overloaded * dt; // packed in like sardines
     if (decel > G.brakeComfortThreshold) run.comfort -= (decel - G.brakeComfortThreshold) * 4 * cm * dt;
     const lat = Math.abs(bus.latAccel);
     if (lat > G.lateralComfortThreshold) run.comfort -= (lat - G.lateralComfortThreshold) * 5 * cm * dt;
@@ -1005,6 +1077,8 @@ export class Game {
       money: this.money,
       passengers: this.stops.riders.length,
       capacity: G.capacity,
+      overload: this.stops.overload,
+      paxMix: this.paxMix(),
       health: bus.health,
       comfort: run.comfort,
       nextStopName: st ? st.name : 'Arrived',
@@ -1129,6 +1203,12 @@ export class Game {
     setTimeout(() => {
       if (this.state === 'playing') this.hud.toast(`${leg.titleNe} · ${leg.title}`, 'info', 5000);
     }, 1800);
+  }
+
+  private paxMix(): string {
+    const m = this.stops.mix;
+    const parts = (Object.keys(m) as PaxType[]).map((k) => `${PAX[k].icon} ${m[k]}`);
+    return `Aboard: ${parts.join('  ') || 'nobody'}\nClick or O: ${this.stops.overload ? 'seated only' : 'let the conductor pack in standing riders'}`;
   }
 
   /** Departure hour for this run (route timetable, or the afternoon / night bus). */

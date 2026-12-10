@@ -6,7 +6,8 @@ import { truckBackTexture } from '../scenery/textures';
  * Oncoming traffic models (local frame: +X forward, +Z right, origin on ground).
  * Each is a single merged vertex-coloured geometry (+ optional textured plate).
  */
-export type VehicleKind = 'truck' | 'jeep' | 'bike';
+export type VehicleKind = 'truck' | 'jeep' | 'bike' | 'tractor' | 'micro' | 'cow' | 'goat' | 'dog';
+export const ANIMALS: VehicleKind[] = ['cow', 'goat', 'dog'];
 
 export interface VehicleSpec {
   kind: VehicleKind;
@@ -18,6 +19,11 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
   truck: { kind: 'truck', length: 7.4, width: 2.4 },
   jeep: { kind: 'jeep', length: 4.3, width: 1.8 },
   bike: { kind: 'bike', length: 1.9, width: 0.7 },
+  tractor: { kind: 'tractor', length: 6.2, width: 2.0 }, // with its trolley
+  micro: { kind: 'micro', length: 5.2, width: 1.9 },
+  cow: { kind: 'cow', length: 2.0, width: 0.7 },
+  goat: { kind: 'goat', length: 1.0, width: 0.4 },
+  dog: { kind: 'dog', length: 0.9, width: 0.35 },
 };
 
 const cache = new Map<string, THREE.BufferGeometry>();
@@ -98,14 +104,94 @@ function bikeGeo(variant: number): THREE.BufferGeometry {
   return geo;
 }
 
+/** Farm tractor pulling a trolley of sacks (heads the same way as the bus, slowly). */
+function tractorGeo(variant: number): THREE.BufferGeometry {
+  const key = 'tractor' + variant;
+  if (cache.has(key)) return cache.get(key)!;
+  const body = ['#d0302a', '#2f7d3a', '#1f5fd1'][variant % 3];
+  const g = new GeoBuilder();
+  // tractor (front at +X)
+  g.box(1.5, 0.7, 0.9, 2.3, 1.15, 0, body); // bonnet
+  g.box(0.9, 0.5, 1.4, 1.2, 1.1, 0, body); // fenders
+  g.box(0.08, 0.6, 0.08, 2.6, 1.8, 0.25, '#333'); // exhaust stack
+  g.box(0.3, 0.6, 0.5, 1.15, 1.6, 0, '#222'); // seat back
+  g.cyl(0.62, 0.62, 0.4, 12, 1.1, 0.62, -0.78, '#151515', Math.PI / 2);
+  g.cyl(0.62, 0.62, 0.4, 12, 1.1, 0.62, 0.78, '#151515', Math.PI / 2);
+  g.cyl(0.36, 0.36, 0.22, 10, 2.7, 0.36, -0.55, '#151515', Math.PI / 2);
+  g.cyl(0.36, 0.36, 0.22, 10, 2.7, 0.36, 0.55, '#151515', Math.PI / 2);
+  // driver
+  g.box(0.3, 0.5, 0.34, 1.2, 1.75, 0, '#e8e2d0');
+  g.ico(0.15, 0, 1.22, 2.15, 0, '#8d5a3b');
+  // trolley with sacks
+  g.box(0.9, 0.1, 0.12, 0.35, 0.8, 0, '#333'); // hitch
+  g.box(3.0, 0.7, 2.0, -1.45, 1.15, 0, '#6b5a3a');
+  for (let k = 0; k < 6; k++) g.ico(0.42, 0, -2.5 + (k % 3) * 0.95, 1.75, k < 3 ? -0.45 : 0.45, k % 2 ? '#e6dcc0' : '#c8b88a', 1.2, 0.8, 1);
+  wheel(g, -1.45, -0.95, 0.42, 0.25);
+  wheel(g, -1.45, 0.95, 0.42, 0.25);
+  const geo = g.build();
+  cache.set(key, geo);
+  return geo;
+}
+
+/** Rival micro bus (Hiace style) racing you to the next stop. */
+function microGeo(variant: number): THREE.BufferGeometry {
+  const key = 'micro' + variant;
+  if (cache.has(key)) return cache.get(key)!;
+  const body = ['#f2f2f2', '#e8d84a', '#3aa0d8'][variant % 3];
+  const g = new GeoBuilder();
+  g.box(5.0, 1.0, 1.9, 0, 0.95, 0, body);
+  g.box(4.4, 0.9, 1.86, -0.25, 1.9, 0, body);
+  g.box(4.2, 0.55, 1.88, -0.35, 1.95, 0, '#24394a'); // windows
+  g.box(0.08, 0.75, 1.7, 2.45, 1.85, 0, '#2c3e48', 0, 0, -0.3); // windshield
+  g.box(4.95, 0.18, 1.92, 0, 0.62, 0, '#c92a20'); // stripe
+  g.box(1.6, 0.25, 1.4, -0.8, 2.5, 0, '#6b4a2a'); // luggage on the roof
+  g.box(0.12, 0.28, 1.9, 2.55, 0.6, 0, '#bbb');
+  for (const x of [1.6, -1.6]) for (const z of [-0.84, 0.84]) wheel(g, x, z, 0.36, 0.24);
+  const geo = g.build();
+  cache.set(key, geo);
+  return geo;
+}
+
+function animalGeo(kind: 'cow' | 'goat' | 'dog', variant: number): THREE.BufferGeometry {
+  const key = kind + variant;
+  if (cache.has(key)) return cache.get(key)!;
+  const g = new GeoBuilder();
+  const leg = (x: number, z: number, h: number, w: number, c: string) => g.box(w, h, w, x, h / 2, z, c);
+  if (kind === 'cow') {
+    const c = ['#f2ede2', '#8a5a3a', '#3a302a'][variant % 3];
+    g.box(1.5, 0.75, 0.65, 0, 1.15, 0, c);
+    g.box(0.25, 0.35, 0.3, 0.55, 1.6, 0, c); // hump
+    g.box(0.5, 0.4, 0.38, 0.95, 1.3, 0, c, 0, 0, -0.4); // head
+    g.box(0.06, 0.22, 0.06, 0.95, 1.6, -0.15, '#d8cfb8', 0.4).box(0.06, 0.22, 0.06, 0.95, 1.6, 0.15, '#d8cfb8', -0.4);
+    for (const x of [0.55, -0.55]) for (const z of [-0.2, 0.2]) leg(x, z, 0.8, 0.14, c);
+    g.box(0.05, 0.6, 0.05, -0.8, 1.0, 0, c, 0, 0, 0.3); // tail
+  } else if (kind === 'goat') {
+    const c = ['#2a2420', '#f0ece4', '#8a6a4a'][variant % 3];
+    g.box(0.75, 0.38, 0.32, 0, 0.6, 0, c);
+    g.box(0.26, 0.24, 0.2, 0.45, 0.82, 0, c, 0, 0, -0.5);
+    for (const x of [0.28, -0.28]) for (const z of [-0.1, 0.1]) leg(x, z, 0.42, 0.07, c);
+  } else {
+    const c = ['#c9a06a', '#3a3a3a', '#e8e0d0'][variant % 3];
+    g.box(0.6, 0.28, 0.24, 0, 0.5, 0, c);
+    g.box(0.24, 0.22, 0.2, 0.38, 0.66, 0, c);
+    g.box(0.05, 0.3, 0.05, -0.33, 0.66, 0, c, 0, 0, 0.6);
+    for (const x of [0.22, -0.22]) for (const z of [-0.08, 0.08]) leg(x, z, 0.36, 0.06, c);
+  }
+  const geo = g.build();
+  cache.set(key, geo);
+  return geo;
+}
+
 let backMat: THREE.MeshLambertMaterial | null = null;
 /** Shared headlamp material for all traffic: dim by day, bright at night. */
 const lampMat = new THREE.MeshBasicMaterial({ color: '#d8d2b8' });
 const lampGeo = new THREE.CircleGeometry(0.13, 10);
-const LAMPS: Record<VehicleKind, { x: number; y: number; z: number[] }> = {
-  truck: { x: 3.72, y: 0.95, z: [-0.85, 0.85] },
-  jeep: { x: 2.17, y: 0.78, z: [-0.62, 0.62] },
-  bike: { x: 0.98, y: 0.95, z: [0] },
+const LAMPS: Partial<Record<VehicleKind, { x: number; y: number; z: number[]; r: number }>> = {
+  truck: { x: 3.66, y: 1.2, z: [-0.85, 0.85], r: 1 },
+  jeep: { x: 2.15, y: 1.05, z: [-0.6, 0.6], r: 0.85 },
+  bike: { x: 0.85, y: 0.9, z: [0], r: 0.6 },
+  tractor: { x: 3.06, y: 1.2, z: [-0.3, 0.3], r: 0.7 },
+  micro: { x: 2.57, y: 1.05, z: [-0.7, 0.7], r: 0.8 },
 };
 
 export function setVehicleLights(night: number) {
@@ -113,7 +199,18 @@ export function setVehicleLights(night: number) {
 }
 
 export function buildVehicle(kind: VehicleKind, variant: number): THREE.Object3D {
-  const geo = kind === 'truck' ? truckGeo(variant) : kind === 'jeep' ? jeepGeo(variant) : bikeGeo(variant);
+  const geo =
+    kind === 'truck'
+      ? truckGeo(variant)
+      : kind === 'jeep'
+        ? jeepGeo(variant)
+        : kind === 'bike'
+          ? bikeGeo(variant)
+          : kind === 'tractor'
+            ? tractorGeo(variant)
+            : kind === 'micro'
+              ? microGeo(variant)
+              : animalGeo(kind, variant);
   const mesh = new THREE.Mesh(geo, vertexColorMaterial());
   mesh.castShadow = true;
   const root = new THREE.Group();
@@ -123,6 +220,7 @@ export function buildVehicle(kind: VehicleKind, variant: number): THREE.Object3D
     for (const z of L.z) {
       const lamp = new THREE.Mesh(lampGeo, lampMat);
       lamp.position.set(L.x, L.y, z);
+      lamp.scale.setScalar(L.r);
       lamp.rotation.y = Math.PI / 2;
       root.add(lamp);
     }

@@ -1336,3 +1336,11 @@ body.mobile #break .br-place {
     filter: drop-shadow(0 0 6px #ff3b30) brightness(1.3);
   }
 }
+
+.stat.clickable {
+  cursor: pointer;
+  pointer-events: auto;
+}
+.stat.over #h-pax {
+  color: #ff8a5c;
+}
