@@ -13,6 +13,7 @@ import { activeMap } from '../game/maps';
 import { obstacles } from '../game/obstacles';
 import type { VillageStyle } from '../game/legs';
 import { civicGeometry, villageCivics, villageLooks, type VillageLook } from './villageLook';
+import { SERVICE_SPOTS, serviceStops } from '../game/services';
 
 /**
  * Traditional hill villages: 2–3 storey red-brown brick/mud houses with a
@@ -738,6 +739,49 @@ function chautaraGeometry(): THREE.BufferGeometry {
   return g.build();
 }
 
+/**
+ * Roadside petrol pump and mechanic: a concrete forecourt, a white canopy on
+ * four posts over two dispensers, a tall price-board pole, and a tin lean-to
+ * workshop with tyres and oil drums. Local +z faces the road; x runs along it.
+ */
+function pumpGeometry(): THREE.BufferGeometry {
+  const g = new GeoBuilder();
+  g.box(21, 0.18, 8, 0, 0.09, 0, '#8d8a84'); // forecourt
+  g.box(21, 0.2, 0.25, 0, 0.12, 3.95, '#d9d4c8'); // kerb at the road
+  // canopy: posts, roof slab, coloured fascia band
+  for (const x of [-8, 0]) for (const z of [-1.8, 1.8]) g.box(0.35, 4.6, 0.35, x, 2.3, z, '#e8e6e0');
+  g.box(10, 0.45, 7, -4, 4.8, 0, '#f4f2ec');
+  g.box(10.1, 0.5, 7.1, -4, 4.6, 0, '#1d6f42');
+  g.box(10.12, 0.12, 7.12, -4, 4.38, 0, '#ffd21f');
+  // islands with dispensers
+  for (const x of [-6.5, -1.5]) {
+    g.box(2.6, 0.3, 1.1, x, 0.3, 0, '#d9d4c8');
+    g.box(0.9, 1.7, 0.6, x, 1.3, 0, '#f2f0ea');
+    g.box(0.92, 0.35, 0.62, x, 2.0, 0, '#1d6f42');
+    g.box(0.6, 0.35, 0.02, x, 1.55, 0.31, '#1a2a24'); // display
+    g.box(0.6, 0.35, 0.02, x, 1.55, -0.31, '#1a2a24');
+    g.cyl(0.03, 0.03, 0.9, 4, x + 0.5, 1.1, 0.3, '#111', 0.4); // hose
+    g.box(0.12, 0.3, 0.12, x + 0.5, 1.5, 0.35, '#c0392b'); // nozzle
+  }
+  // kiosk at the back of the forecourt
+  g.box(3, 2.6, 2.2, -4, 1.3, -2.8, '#f1ece0');
+  g.box(1.8, 1.0, 0.05, -4, 1.6, -1.68, '#3a4a5a');
+  // tall price-board pole
+  g.box(0.25, 5.6, 0.25, -10.2, 2.8, 4.4, '#555');
+  // mechanic: tin lean-to workshop open to the road
+  const sx = 6.5;
+  g.box(6, 3.2, 0.2, sx, 1.6, -2.6, '#7d756a');
+  for (const x of [sx - 3, sx + 3]) g.box(0.2, 3.2, 3.6, x, 1.6, -0.9, '#7d756a');
+  g.box(6.8, 0.1, 4.6, sx, 3.3, -0.6, '#9aa3a8', 0.12); // tin roof sloping to the front
+  g.box(4.5, 0.08, 1.4, sx, 0.2, 1.8, '#2b2b2b'); // oil-stained pit cover
+  g.box(2.4, 0.9, 0.7, sx + 1.4, 0.45, -2.0, '#5a3d2a'); // workbench
+  for (let k = 0; k < 5; k++) g.cyl(0.42, 0.42, 0.24, 12, sx - 2.2, 0.12 + k * 0.25, -1.6, '#1b1b1b'); // tyre stack
+  for (let k = 0; k < 3; k++) g.cyl(0.42, 0.42, 0.24, 12, sx - 1.2, 0.42, 1.1 + k * 0.6, '#1b1b1b', Math.PI / 2); // tyres on edge
+  g.cyl(0.32, 0.32, 0.9, 10, sx + 2.4, 0.45, 0.9, '#2f6fb5'); // oil drums
+  g.cyl(0.32, 0.32, 0.9, 10, sx + 2.4, 0.45, 1.6, '#c0392b');
+  return g.build();
+}
+
 function shelterGeometry(roof = '#3f6fa8'): THREE.BufferGeometry {
   const g = new GeoBuilder();
   for (const x of [-1.8, 1.8]) for (const z of [-0.9, 0.9]) g.box(0.12, 2.4, 0.12, x, 1.2, z, '#2f4f6f');
@@ -864,6 +908,8 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
   const mustang = activeMap().houses === 'mustang';
   const look = villageLooks(path)[k];
   const L = look.layout;
+  const pumpHere = serviceStops(path).some((x) => x.index === k && x.fuel);
+  const pumpS = stop.s + SERVICE_SPOTS.pump;
   // houses (deterministic per village; each chunk only adds the ones inside it)
   // rows: hill side, a second row behind it (cluster), valley side
   const rows: { side: 1 | -1; back: number }[] = [{ side: 1, back: 0 }];
@@ -889,7 +935,7 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
       const nearStop = Math.abs(sc - stop.s) < 14;
       const sideSkip = vs.kind === 'pass' ? 0.35 : vs.density > 1.2 ? 0.08 : town ? 0.2 : 0.4;
       const layoutSkip = (L === 'oneSide' && side < 0 && rng.chance(0.85)) || (L === 'cluster' && side < 0 && rng.chance(0.5));
-      const skip = layoutSkip || path.blocksChowk(sc, w / 2 + 1, side) || (side < 0 && (nearStop || rng.chance(sideSkip))) || (side > 0 && (Math.abs(sc - (stop.s + 16)) < 5 || (!!stop.break && sc > stop.s + 19 && sc < stop.s + 44))) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
+      const skip = layoutSkip || path.blocksChowk(sc, w / 2 + 1, side) || (side < 0 && (nearStop || (pumpHere && Math.abs(sc - pumpS) < SERVICE_SPOTS.pumpHalf + w / 2 + 2) || rng.chance(sideSkip))) || (side > 0 && (Math.abs(sc - (stop.s + 16)) < 5 || (!!stop.break && sc > stop.s + 19 && sc < stop.s + 44))) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
       const e = (side > 0 ? 3.2 : 3.6) + d / 2 + rng.range(0, side > 0 ? 3 : 1.5) * (vs.density > 1.2 ? 0.3 : 1) + back + (L === 'scattered' ? rng.range(2, 9) : 0);
       if (!skip && inChunk(sc)) {
         const m = shadowMesh(geo);
@@ -939,6 +985,25 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
       board.rotation.x = -0.1;
       m.add(board);
     }
+  }
+
+  // petrol pump with a roadside mechanic (valley side, just past the stop box)
+  if (pumpHere && inChunk(pumpS)) {
+    const m = shadowMesh(pumpGeometry());
+    placeFacingRoad(path, m, pumpS, -1, 6);
+    chunk.near.add(m);
+    const fuelTex = textTexture([{ text: 'पेट्रोल पम्प', size: 40, color: '#fff' }, { text: 'PETROL · DIESEL', size: 24, color: '#ffe14d' }], '#1d6f42', 256, 128, '#ffe14d');
+    const fasc = new THREE.Mesh(new THREE.PlaneGeometry(5, 1.0), new THREE.MeshLambertMaterial({ map: fuelTex }));
+    fasc.position.set(-4, 4.95, 3.56); // on the canopy edge facing the road
+    m.add(fasc);
+    const pole = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.1), new THREE.MeshLambertMaterial({ map: fuelTex, side: THREE.DoubleSide }));
+    pole.position.set(-10.2, 6.1, 4.4); // tall price-board pole at the road end
+    pole.rotation.y = 0.6;
+    m.add(pole);
+    const mechTex = textTexture([{ text: 'मर्मत', size: 44, color: '#fff' }, { text: 'MECHANIC · TYRE', size: 22, color: '#ffe14d' }], '#a3201b', 256, 128, '#ffe14d');
+    const mb = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 1.2), new THREE.MeshLambertMaterial({ map: mechTex }));
+    mb.position.set(6.5, 3.55, 1.25);
+    m.add(mb);
   }
 
   // bus stop shelter + signs (valley side at the stop)

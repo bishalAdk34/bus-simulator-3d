@@ -35,6 +35,7 @@ export interface RunSummary {
   hornBonus: number;
   penalties: number;
   fuelCost?: number;
+  repairCost?: number;
   passengersCarried: number;
   avgComfort: number;
   timeSec: number;
@@ -82,13 +83,13 @@ export class Menus {
   constructor(private settings: Settings, private mobile: boolean) {
     this.make('loading', 'dim', `
       <div class="card" style="text-align:center">
-        <div class="title"><h1>Pahadi Bus</h1><div class="ne">पहाडी बस</div><div class="flags"></div></div>
+        <div class="title"><h1>Bus Simulator 3D</h1><div class="ne">पहाडी बाटोको यात्रा</div><div class="flags"></div></div>
         <div id="load-msg" style="color:var(--ink-dim)">Building the hills…</div>
         <div class="bar"><i id="load-bar"></i></div>
       </div>`);
     this.make('title', 'title-bg', `
       <div class="card">
-        <div class="title"><h1>Pahadi Bus</h1><div class="ne">पहाडी बस</div>
+        <div class="title"><h1>Bus Simulator 3D</h1><div class="ne">पहाडी बाटोको यात्रा</div>
           <p>A love letter to Nepal's hill roads</p><div class="flags"></div></div>
         <div class="route-chip" id="route-chip"></div>
         <div class="menu-btns">
@@ -103,7 +104,13 @@ export class Menus {
             <button class="btn" data-act="help">❔  How to drive</button>
           </div>
         </div>
-        <div class="statsline"><span>Wallet: <b id="t-wallet">रु 0</b></span><span>Reputation: <b id="t-rep" class="stars"></b></span><span>Best: <b id="t-best">0</b></span></div>
+        <div class="statsline">
+          <div class="stat-tile" title="Money for buying buses, upgrades and repairs in the 🚌 garage. You earn it from fares on every route you finish."><small>Wallet</small><b id="t-wallet">रु 0</b></div>
+          <div class="stat-tile rep" title="Reputation: how passengers rate you as a driver, from 0 to 5 stars (you start at 2.5). Every finished route pulls it towards that drive's rating: a smooth ride, arriving on time, leaving nobody behind and avoiding fines all earn stars. A crash costs 0.3 stars. Better reputation lets dealers sell you better buses and opens longer routes.">
+            <small>Reputation</small><span class="rep-line"><span id="t-rep" class="rep-stars">★★★★★</span><b id="t-rep-num">0.0</b></span><small id="t-rep-next" class="rep-next"></small>
+          </div>
+          <div class="stat-tile" title="Your highest score on any route"><small>Best score</small><b id="t-best">0</b></div>
+        </div>
       </div>`);
     const bars = (n: number) => `<span class="pips">${[1, 2, 3, 4, 5].map((k) => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>`;
     this.make('garage', 'title-bg', `
@@ -264,7 +271,7 @@ export class Menus {
       </div>`);
     const rh = document.createElement('div');
     rh.id = 'rotate-hint';
-    rh.innerHTML = `<div><div style="font-size:64px">📱↻</div><h2>Turn your phone sideways</h2><p style="color:var(--ink-dim)">Pahadi Bus plays in landscape.</p></div>`;
+    rh.innerHTML = `<div><div style="font-size:64px">📱↻</div><h2>Turn your phone sideways</h2><p style="color:var(--ink-dim)">Bus Simulator 3D plays in landscape.</p></div>`;
     document.body.appendChild(rh);
     rh.classList.add('show');
 
@@ -416,7 +423,11 @@ export class Menus {
     if (!p) return;
     const t = this.screens['title'];
     (t.querySelector('#t-wallet') as HTMLElement).textContent = rupees(p.wallet);
-    (t.querySelector('#t-rep') as HTMLElement).textContent = `${stars(p.reputation)} ${p.reputation.toFixed(1)}`;
+    const rep = t.querySelector('#t-rep') as HTMLElement;
+    rep.style.setProperty('--fill', `${Math.max(0, Math.min(5, p.reputation)) * 20}%`);
+    rep.setAttribute('aria-label', `${p.reputation.toFixed(1)} out of 5 stars`);
+    (t.querySelector('#t-rep-num') as HTMLElement).textContent = `${p.reputation.toFixed(1)} / 5`;
+    (t.querySelector('#t-rep-next') as HTMLElement).textContent = repHint(p);
     // bus cards: owned / price / locked
     const g = this.screens['garage'];
     for (const id of BUS_ORDER) {
@@ -549,10 +560,12 @@ export class Menus {
     if (msg) (this.screens['loading'].querySelector('#load-msg') as HTMLElement).textContent = msg;
   }
 
-  setTitleInfo(p: Progress, routeText: string) {
+  setTitleInfo(p: Progress, routeText: string, routeTip = '') {
     const s = this.screens['title'];
     (s.querySelector('#t-best') as HTMLElement).textContent = Math.round(p.bestScore).toLocaleString('en-IN');
-    (s.querySelector('#route-chip') as HTMLElement).textContent = routeText;
+    const chip = s.querySelector('#route-chip') as HTMLElement;
+    chip.textContent = routeText;
+    chip.title = routeTip;
     this.setProgress(p);
   }
 
@@ -574,6 +587,7 @@ export class Menus {
       <div><span>Horn bonus</span><span>${rupees(r.hornBonus)}</span></div>
       <div class="neg"><span>Damage &amp; penalties</span><span>− ${rupees(r.penalties)}</span></div>
       ${r.fuelCost ? `<div class="neg"><span>Diesel</span><span>− ${rupees(r.fuelCost)}</span></div>` : ''}
+      ${r.repairCost ? `<div class="neg"><span>Roadside repairs</span><span>− ${rupees(r.repairCost)}</span></div>` : ''}
       <div class="tot"><span>Earnings</span><span>${rupees(r.earnings)}</span></div>
       <div><span>Average comfort</span><span>${Math.round(r.avgComfort)}%</span></div>
       ${r.leftBehind ? `<div class="neg"><span>Passengers left behind at breaks</span><span>${r.leftBehind}</span></div>` : ''}
@@ -586,4 +600,17 @@ export class Menus {
       ${r.daily ? `<div><span>📅 Daily challenge</span><span>${r.daily}</span></div>` : ''}`;
     this.show('complete');
   }
+}
+
+/** One line under the reputation stars: what the next star level unlocks. */
+function repHint(p: Progress): string {
+  const unlocks: { at: number; what: string; runs?: number }[] = [
+    ...BUS_ORDER.filter((id) => BUS_REP[id] > 0).map((id) => ({ at: BUS_REP[id], what: BUS_TYPES[id].name })),
+    // routes after the third also need 3★ (see routeLock)
+    ...ROUTE_ORDER.slice(3).map((id) => ({ at: 3, what: routeById(id).name, runs: 4 })),
+  ];
+  const next = unlocks.filter((u) => u.at > p.reputation).sort((a, b) => a.at - b.at)[0];
+  if (!next) return 'Top driver: everything unlocked';
+  const runs = next.runs && p.routesCompleted < next.runs ? ` + ${next.runs} routes` : '';
+  return `${next.at}★${runs} opens ${next.what}`;
 }

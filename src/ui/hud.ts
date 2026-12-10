@@ -1,3 +1,5 @@
+import { foodLabel, type StopServices } from '../game/services';
+
 /** DOM heads-up display. Updated at ~15 Hz from the game loop (cheap). */
 export interface HudData {
   kmh: number;
@@ -9,6 +11,7 @@ export interface HudData {
   nextStopName: string;
   nextStopNe: string;
   distToStop: number;
+  busS: number; // bus arc length (m), for distances to the services ahead
   progress: number; // 0..1 along route
   stopFractions: number[];
   stopsDone: number;
@@ -43,6 +46,9 @@ export class Hud {
   private needle!: SVGLineElement;
   private speedTxt!: SVGTextElement;
   private routeDots: HTMLElement[] = [];
+  /** service stops along the route, in order, for the 'next services' chip */
+  private services: StopServices[] = [];
+  private svcText = '';
   private fillRect!: SVGRectElement;
   private profile: number[] = []; // 0..1 heights (0 = top of strip), evenly spaced along the route
   private acc = 0;
@@ -57,16 +63,28 @@ export class Hud {
   private ctxKey = '';
   private engineState = '';
   private apText = '';
+  /** health shown last frame (-1: none yet), to spot a hit */
+  private lastHealth = -1;
+  /** warning levels (%) already announced on this run */
+  private hpWarned = new Set<number>();
+  private hitTimer = 0;
 
   constructor() {
     const r = document.createElement('div');
     r.id = 'hud';
     r.innerHTML = `
       <div id="hud-left" class="hud-panel">
-        <div class="stat"><span class="ico">💰</span><span id="h-money">रु 0</span></div>
+        <div class="stat health-row" id="h-healthrow" data-tier="good" title="Bus health: crashes, scrapes and driving on a flat tyre damage the bus. At 0% it breaks down and the run ends. A mechanic at the ⛽🔧 stops can patch it up to 70% during a drive; damage carries over between runs until you repair it fully in the garage.">
+          <span class="ico">🚌</span>
+          <div class="hp">
+            <div class="hp-top"><span class="hp-label">Bus</span><span id="h-hstate" class="hp-state">Good</span><span id="h-hpct" class="hp-pct">100%</span></div>
+            <div class="bar hp-bar"><i id="h-health"></i></div>
+          </div>
+          <span id="h-hhit" class="hp-hit"></span>
+        </div>
+        <div class="stat" title="Money earned on this run from fares"><span class="ico">💰</span><span id="h-money">रु 0</span></div>
         <div class="stat clickable" id="h-paxrow" title="Passengers. Click (or O) to let the conductor pack in standing riders"><span class="ico">👥</span><span id="h-pax">0</span><small id="h-cap">/40</small><small id="h-over"></small></div>
-        <div class="stat"><span class="ico">🔧</span><div class="bar"><i id="h-health"></i></div></div>
-        <div class="stat"><span class="ico">🕖</span><span id="h-clock">7:00 AM</span></div>
+        <div class="stat" title="Time of day on the road"><span class="ico">🕖</span><span id="h-clock">7:00 AM</span></div>
         <div class="stat" title="Hunger: stop at a hotel for tea / khana"><span class="ico">🍛</span><div class="bar"><i id="h-hunger"></i></div></div>
         <div class="stat" title="Fuel: fill up at a ⛽ stop"><span class="ico">⛽</span><div class="bar"><i id="h-fuel"></i></div></div>
         <div class="stat" id="h-brakes-row" title="Brake temperature: use low gears downhill so they don't fade"><span class="ico">🛑</span><div class="bar"><i id="h-brakes"></i></div></div>
@@ -86,6 +104,7 @@ export class Hud {
           </svg>
           <span class="busmark" id="h-busmark">🚌</span>
         </div>
+        <div id="h-svc" title="Next chai / khaja stop and next petrol pump with a mechanic (yellow pins on the road: L to hide)"></div>
       </div>
       <div id="hud-right">
         <button class="icon-btn" id="h-ai" title="Autopilot: let the AI drive (I)">🤖</button>
@@ -140,6 +159,7 @@ export class Hud {
             <p><kbd>V</kbd> Look around</p>
             <p><kbd>G</kbd> Radio</p>
             <p><kbd>I</kbd> Autopilot</p>
+            <p><kbd>L</kbd> Service markers</p>
             <p><kbd>P</kbd> Pause</p>
           </div>
         </div>
@@ -158,7 +178,7 @@ export class Hud {
     `;
     document.body.appendChild(r);
     this.root = r;
-    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over', 'h-key', 'h-key-txt', 'ctx-keys', 'h-help', 'controls']) {
+    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over', 'h-healthrow', 'h-hpct', 'h-hstate', 'h-hhit', 'h-key', 'h-key-txt', 'ctx-keys', 'h-help', 'controls', 'h-svc']) {
       this.el[id] = r.querySelector('#' + id) as HTMLElement;
     }
     this.needle = r.querySelector('#h-needle') as SVGLineElement;
@@ -273,7 +293,7 @@ export class Hud {
    * heights: road height (m) sampled evenly along the route, start to end.
    * stops: each stop after the start, as a route fraction plus its name.
    */
-  setRoute(heights: number[], stops: { f: number; name: string }[]) {
+  setRoute(heights: number[], stops: { f: number; name: string; services?: StopServices }[]) {
     const lo = Math.min(...heights);
     const hi = Math.max(...heights);
     const range = Math.max(hi - lo, 120); // flat routes stay flat instead of exaggerating 10 m bumps
@@ -288,10 +308,24 @@ export class Hud {
     this.root.querySelector('#h-prof-bg')!.setAttribute('d', area);
     this.root.querySelector('#h-prof-done')!.setAttribute('d', area);
     this.routeDots.forEach((d) => d.remove());
-    this.routeDots = stops.map(({ f, name }) => {
+    this.services = stops.flatMap((x) => (x.services ? [x.services] : []));
+    this.routeDots = stops.map(({ f, name, services }) => {
       const d = document.createElement('span');
       d.className = 'dot';
       d.title = name;
+      if (services) {
+        const food = foodLabel(services.food);
+        const icons = services.stop.break ? food.icon : '';
+        const tag = icons + (services.fuel ? '⛽' : '') + (services.mechanic ? '🔧' : '');
+        d.title = `${name}\n${food.icon} ${food.en}${services.fuel ? '\n⛽ Petrol pump' : ''}${services.mechanic ? '\n🔧 Mechanic' : ''}`;
+        if (tag) {
+          d.classList.add('svc');
+          const t = document.createElement('i');
+          t.className = 'svc-tag';
+          t.textContent = tag;
+          d.appendChild(t);
+        }
+      }
       d.style.left = `${f * 100}%`;
       d.style.top = `${this.profileTop(f)}%`;
       this.el['route'].appendChild(d);
@@ -354,9 +388,7 @@ export class Hud {
     this.el['h-over'].textContent = d.overload ? ' +🧍' : '';
     this.el['h-paxrow'].classList.toggle('over', d.passengers > d.capacity);
     if (this.el['h-paxrow'].title !== d.paxMix) this.el['h-paxrow'].title = d.paxMix;
-    const h = this.el['h-health'];
-    h.style.width = `${Math.max(0, d.health)}%`;
-    h.style.background = d.health > 60 ? 'var(--leaf)' : d.health > 30 ? 'var(--marigold)' : 'var(--crimson)';
+    this.showHealth(d.health);
     const c = this.el['h-comfort'];
     c.style.width = `${Math.max(0, d.comfort)}%`;
     c.style.background = d.comfort > 65 ? 'var(--leaf)' : d.comfort > 35 ? 'var(--marigold)' : 'var(--crimson)';
@@ -368,6 +400,84 @@ export class Hud {
     bm.style.left = `${d.progress * 100}%`;
     bm.style.top = `${this.profileTop(d.progress)}%`;
     this.routeDots.forEach((dot, k) => dot.classList.toggle('done', k < d.stopsDone));
+    this.showServices(d.busS);
+  }
+
+  /** "Next services" chip: nearest chai / khaja hotel and nearest petrol pump ahead. */
+  private showServices(busS: number) {
+    const ahead = this.services.filter((x) => x.stop.s + 20 > busS);
+    const km = (s: number) => {
+      const m = Math.max(0, s - busS);
+      return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`;
+    };
+    const food = ahead.find((x) => x.stop.break) ?? ahead[0];
+    const fuel = ahead.find((x) => x.fuel);
+    const parts: string[] = [];
+    if (food) {
+      const f = foodLabel(food.food);
+      parts.push(`<span>${f.icon} ${f.en} <b>${food.stop.name}</b> ${km(food.stop.s)}</span>`);
+    }
+    if (fuel) parts.push(`<span>${fuel.mechanic ? '⛽🔧' : '⛽'} <b>${fuel.stop.name}</b> ${km(fuel.stop.s)}</span>`);
+    const html = parts.join('');
+    if (html !== this.svcText) {
+      this.svcText = html;
+      this.el['h-svc'].innerHTML = html;
+      this.el['h-svc'].classList.toggle('hidden', !html);
+    }
+  }
+
+  /** Call when a run starts (or the bus is repaired): the next health reading is the new baseline. */
+  resetHealth() {
+    this.lastHealth = -1;
+    this.hpWarned.clear();
+  }
+
+  /** Bus health: a labelled bar with a word and a percentage, a flash and "−N" on each hit, warnings at 50% and 25%. */
+  private showHealth(health: number) {
+    const hp = Math.max(0, Math.min(100, health));
+    const r = Math.round(hp);
+    const tier = hp > 75 ? 'good' : hp > 50 ? 'worn' : hp > 25 ? 'damaged' : 'critical';
+    const h = this.el['h-health'];
+    h.style.width = `${hp}%`;
+    h.style.background = tier === 'good' ? 'var(--leaf)' : tier === 'worn' ? '#b5d334' : tier === 'damaged' ? 'var(--marigold)' : 'var(--crimson)';
+    const pct = `${r}%`;
+    if (this.el['h-hpct'].textContent !== pct) this.el['h-hpct'].textContent = pct;
+    const word = tier === 'good' ? 'Good' : tier === 'worn' ? 'Worn' : tier === 'damaged' ? 'Damaged' : 'Critical!';
+    if (this.el['h-hstate'].textContent !== word) {
+      this.el['h-hstate'].textContent = word;
+      this.el['h-healthrow'].dataset.tier = tier;
+    }
+    this.el['h-healthrow'].classList.toggle('alarm', hp <= 25);
+
+    if (this.lastHealth < 0 || hp > this.lastHealth + 0.5) {
+      // first reading of a run, or repaired: levels already below are not news
+      for (const lvl of [50, 25]) if (hp <= lvl) this.hpWarned.add(lvl);
+      for (const lvl of [...this.hpWarned]) if (hp > lvl + 10) this.hpWarned.delete(lvl);
+      this.lastHealth = hp;
+      return;
+    }
+    const lost = this.lastHealth - hp;
+    if (lost >= 1) {
+      // a knock: flash the row and float the damage taken
+      const hit = this.el['h-hhit'];
+      hit.textContent = `−${Math.round(lost)}`;
+      hit.classList.remove('show');
+      void hit.offsetWidth; // restart the animation
+      hit.classList.add('show');
+      this.el['h-healthrow'].classList.add('hit');
+      clearTimeout(this.hitTimer);
+      this.hitTimer = window.setTimeout(() => this.el['h-healthrow'].classList.remove('hit'), 450);
+      this.lastHealth = hp;
+    } else if (lost < 0) this.lastHealth = hp;
+    else if (lost > 0.2) this.lastHealth = hp; // slow wear (flat tyre): follow it without flashing
+    if (hp <= 50 && !this.hpWarned.has(50)) {
+      this.hpWarned.add(50);
+      this.toast(`🔧 Bus damaged (${r}%): drive gently, a mechanic at the next ⛽🔧 stop can patch it up`, 'bad', 3500);
+    }
+    if (hp <= 25 && hp > 0 && !this.hpWarned.has(25)) {
+      this.hpWarned.add(25);
+      this.toast(`⚠️ Bus critical (${r}%): one more crash and it breaks down. Stop at the next ⛽🔧 stop`, 'bad', 4000);
+    }
   }
 
   toast(text: string, kind: 'good' | 'bad' | 'info' = 'info', ms = 2300) {

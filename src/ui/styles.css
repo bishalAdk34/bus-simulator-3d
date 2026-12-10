@@ -154,6 +154,47 @@ button {
 #route .dot.done {
   background: var(--leaf);
 }
+#route .dot.svc {
+  background: #ffd21f;
+  border-color: #1a1408;
+}
+#route .dot.svc.done {
+  background: var(--leaf);
+}
+#route .svc-tag {
+  position: absolute;
+  left: 50%;
+  bottom: 9px;
+  transform: translateX(-50%);
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px #000);
+}
+#route .dot.done .svc-tag {
+  opacity: 0.45;
+}
+#h-svc {
+  display: flex;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#h-svc span {
+  background: #ffd21f;
+  color: #1a1408;
+  border-radius: 9px;
+  padding: 1px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#h-svc.hidden {
+  display: none;
+}
 #route .busmark {
   position: absolute;
   font-size: 15px;
@@ -713,6 +754,10 @@ body.mobile #hud-top {
 body.mobile #route {
   height: 22px;
 }
+body.mobile #h-svc {
+  font-size: 10px;
+  margin-top: 3px;
+}
 body.mobile #next-stop {
   font-size: 13px;
 }
@@ -916,17 +961,73 @@ body.mobile #prompt {
   gap: 10px;
 }
 .statsline {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 14px;
+  display: grid;
+  grid-template-columns: 0.8fr 2.2fr 0.8fr;
+  gap: 8px;
+  margin-top: 12px;
   color: var(--ink-dim);
   font-size: 13px;
 }
 .statsline b {
   color: var(--marigold);
 }
+.stat-tile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  align-content: center;
+  column-gap: 6px;
+  row-gap: 1px;
+  padding: 5px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  cursor: help;
+  text-align: center;
+  min-width: 0;
+}
+.stat-tile > small {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.stat-tile > b {
+  font-size: 15px;
+}
+.rep-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+/* five stars filled left to right to the exact rating (2.3 → 46%) */
+.rep-stars {
+  --fill: 0%;
+  font-size: 17px;
+  letter-spacing: 1px;
+  line-height: 1;
+  background: linear-gradient(90deg, var(--marigold) var(--fill), rgba(255, 255, 255, 0.22) var(--fill));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.rep-line b {
+  font-size: 13px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.stat-tile > .rep-next {
+  flex-basis: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 11px;
+  color: var(--ink-dim);
+  line-height: 1.2;
+}
 .route-chip {
+  cursor: help;
   text-align: center;
   margin: -6px 0 14px;
   color: var(--ink-dim);
@@ -1580,6 +1681,126 @@ body.mobile #break .br-place {
   }
 }
 
+/* hover a HUD row for what it means (the HUD itself lets clicks through to the game) */
+#hud-left .stat[title] {
+  pointer-events: auto;
+  cursor: help;
+}
+
+/* bus health: the first row of the left panel, labelled, with a word and a percentage */
+.health-row {
+  position: relative;
+  padding-bottom: 7px;
+  margin-bottom: 1px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px;
+  transition: background 0.2s;
+}
+.health-row .ico {
+  align-self: flex-end;
+  font-size: 18px;
+}
+.health-row .hp {
+  flex: 1;
+  min-width: 0;
+}
+.hp-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.1;
+  margin-bottom: 4px;
+}
+.hp-label {
+  color: var(--ink-dim);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.hp-state {
+  font-weight: 700;
+}
+.hp-pct {
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 800;
+}
+.health-row[data-tier='good'] .hp-state,
+.health-row[data-tier='good'] .hp-pct {
+  color: var(--leaf);
+}
+.health-row[data-tier='worn'] .hp-state,
+.health-row[data-tier='worn'] .hp-pct {
+  color: #c6e04a;
+}
+.health-row[data-tier='damaged'] .hp-state,
+.health-row[data-tier='damaged'] .hp-pct {
+  color: var(--marigold);
+}
+.health-row[data-tier='critical'] .hp-state,
+.health-row[data-tier='critical'] .hp-pct {
+  color: #ff6b5e;
+}
+.hp-bar {
+  height: 10px;
+  border-radius: 5px;
+  /* quarter marks, so 75 / 50 / 25 % read at a glance */
+  background:
+    linear-gradient(90deg, transparent calc(25% - 1px), rgba(0, 0, 0, 0.45) calc(25% - 1px), rgba(0, 0, 0, 0.45) 25%, transparent 25%),
+    linear-gradient(90deg, transparent calc(50% - 1px), rgba(0, 0, 0, 0.45) calc(50% - 1px), rgba(0, 0, 0, 0.45) 50%, transparent 50%),
+    linear-gradient(90deg, transparent calc(75% - 1px), rgba(0, 0, 0, 0.45) calc(75% - 1px), rgba(0, 0, 0, 0.45) 75%, transparent 75%),
+    rgba(255, 255, 255, 0.15);
+}
+.hp-bar > i {
+  border-radius: 5px;
+}
+.health-row.hit {
+  background: rgba(255, 59, 48, 0.35);
+}
+.health-row.hit .ico {
+  animation: hp-shake 0.4s;
+}
+@keyframes hp-shake {
+  25% {
+    transform: translateX(-3px) rotate(-6deg);
+  }
+  75% {
+    transform: translateX(3px) rotate(6deg);
+  }
+}
+.hp-hit {
+  position: absolute;
+  left: calc(100% + 22px); /* just outside the panel, beside the percentage */
+  top: 2px;
+  white-space: nowrap;
+  color: #ff6b5e;
+  font-weight: 800;
+  font-size: 20px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  opacity: 0;
+  pointer-events: none;
+}
+.hp-hit.show {
+  animation: hp-float 1.1s ease-out forwards;
+}
+@keyframes hp-float {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(10px, -16px) scale(1);
+  }
+}
+body.mobile .hp-top {
+  font-size: 11px;
+}
+body.mobile .hp-pct {
+  font-size: 13px;
+}
+
 /* wear gauges */
 .stat.alarm {
   animation: alarm 0.6s ease-in-out infinite alternate;
@@ -1599,4 +1820,15 @@ body.mobile #break .br-place {
 }
 .stat.over #h-pax {
   color: #ff8a5c;
+}
+
+/* short screens (laptops at 641 px tall): keep the whole title card in view */
+@media (max-height: 720px) {
+  .screen.title-bg .card {
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+  .screen.title-bg .title {
+    margin-bottom: 10px;
+  }
 }

@@ -85,6 +85,10 @@ export const CONFIG = {
     punctureRoughRate: 0.004, // per second on rough road above 35 km/h (× roughness)
     tyreChangeSec: 12, // real seconds the conductor takes
     tyreChangeMin: 20, // clock minutes it costs
+    mechanicPerSec: 4, // health points a roadside mechanic at a ⛽ stop patches per second
+    mechanicCap: 70, // roadside patching stops here: full repairs are for the garage
+    mechanicPrice: 50, // रु per health point (the garage charges less)
+    mechanicMinPerPoint: 0.5, // clock minutes per health point patched
     flatPull: 0.1, // steering pull with a flat
     flatDrag: 0.5, // m/s² extra rolling resistance
     flatMaxKmh: 25, // the rim screams above this: comfort and damage
@@ -121,6 +125,15 @@ export const CONFIG = {
     standoffWait: 2.5, // s both stopped before the truck reverses
     reverseSpeed: 2.5,
     animalPenalty: { cow: 2500, goat: 800, dog: 300 } as Record<string, number>,
+  },
+
+  markers: {
+    range: 1500, // m ahead a yellow service pin (chai, khaja, petrol, mechanic) appears
+    behind: 25, // m past it before it is gone
+    height: 7, // m above the ground at the building
+    size: 4, // m wide up close
+    fullSizeAt: 28, // m from the camera: beyond this pins grow to keep their size on screen
+    maxGrow: 30, // …up to this many times bigger
   },
 
   gameplay: {

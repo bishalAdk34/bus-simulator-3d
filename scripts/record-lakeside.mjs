@@ -4,6 +4,8 @@
  *
  *   npm run dev                                      (in another terminal)
  *   node scripts/record-lakeside.mjs                 → out/pokhara-lakeside.mp4 (1920×1080, 30 fps, one loop)
+ *   node scripts/record-lakeside.mjs --title         → also replace the title-menu video (src/assets/video/lakeside-title.*)
+ *                                                      with this recording (off by default: that video is a hand-picked file)
  *   (don't edit project files while it records: a dev-server reload would end the run)
  *   node scripts/record-lakeside.mjs --resume        → carry on from the last saved frame after an interruption
  *   node scripts/record-lakeside.mjs --stages        → out/making-of/stage-N.png (one still per build stage; skips ones already saved)
@@ -106,6 +108,18 @@ if (mode === 'shots') {
   const r = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-framerate', '30', '-i', join(frames, 'f%05d.jpg'), '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4], { stdio: 'inherit' });
   if (r.status !== 0) process.exit(r.status ?? 1);
   console.log('wrote', mp4);
+  if (!args.includes('--title')) process.exit(0);
+  // the light copy that plays behind the title menu, plus its poster (first frame)
+  const web = join(process.cwd(), 'src', 'assets', 'video');
+  mkdirSync(web, { recursive: true });
+  const w = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', mp4, '-vf', 'scale=1280:-2', '-c:v', 'libx264', '-preset', 'slow', '-crf', '30', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-an', '-movflags', '+faststart', join(web, 'lakeside-title.mp4')], { stdio: 'inherit' });
+  if (w.status !== 0) process.exit(w.status ?? 1);
+  // VP9 copy for Chromium builds that cannot play H.264
+  const m = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', mp4, '-vf', 'scale=1280:-2', '-c:v', 'libvpx-vp9', '-crf', '46', '-b:v', '0', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '3', '-an', join(web, 'lakeside-title.webm')], { stdio: 'inherit' });
+  if (m.status !== 0) process.exit(m.status ?? 1);
+  const p = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', join(frames, 'f00000.jpg'), '-vf', 'scale=1280:-2', '-q:v', '5', join(web, 'lakeside-title.jpg')], { stdio: 'inherit' });
+  if (p.status !== 0) process.exit(p.status ?? 1);
+  console.log('wrote', join(web, 'lakeside-title.{mp4,webm}'), 'and its poster');
   process.exit(0);
 }
 await browser.close();

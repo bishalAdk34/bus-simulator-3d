@@ -10,6 +10,7 @@ import { buildTaalBarahi, buildPeacePagoda, buildShikhara } from './landmarks';
 import { buildStreet, disposeTree, type Street } from './street';
 import { buildBoats, buildParagliders, buildBirds, buildMist, type Updater } from './life';
 import { CameraPath, LOOP } from './cameraPath';
+import { buildTraffic } from './traffic';
 
 /**
  * Pokhara Lakeside: the scene behind the title menu, and the source of the recorded video.
@@ -23,7 +24,7 @@ export const STAGES = [
   { n: 4, name: 'Forests & villages', ne: 'वन र गाउँ', what: 'Thousands of instanced trees and houses' },
   { n: 5, name: 'Landmarks', ne: 'चिनारी', what: 'Tal Barahi temple, the World Peace Pagoda, the red shikhara' },
   { n: 6, name: 'Lakeside street', ne: 'लेकसाइड', what: 'Shops, signboards, wires, motorbikes and the bus' },
-  { n: 7, name: 'Life', ne: 'चहलपहल', what: 'Doonga boats, paragliders, birds, prayer flags' },
+  { n: 7, name: 'Life', ne: 'चहलपहल', what: 'Doonga boats, passing buses, paragliders, birds, prayer flags' },
   { n: 8, name: 'Light & atmosphere', ne: 'उज्यालो', what: 'Golden morning light, haze and mist on the water' },
 ] as const;
 export const FINAL_STAGE = 8;
@@ -148,8 +149,8 @@ export class LakesideScene {
     // 7 · life
     if (S >= 7) {
       const lam = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
-      const parts = [buildBoats(new Rng(15), density, lam, this.path.sample(400)), buildParagliders(new Rng(16), lam), buildBirds(new Rng(17))];
-      parts[1].group.userData.noReflect = parts[2].group.userData.noReflect = true; // paragliders, birds
+      const parts = [buildBoats(new Rng(15), density, lam, this.path.sample(400)), buildParagliders(new Rng(16), lam), buildBirds(new Rng(17)), buildTraffic()];
+      parts[1].group.userData.noReflect = parts[2].group.userData.noReflect = parts[3].group.userData.noReflect = true; // paragliders, birds, traffic
       for (const p of parts) {
         this.scene.add(p.group);
         this.updaters.push(p.update);

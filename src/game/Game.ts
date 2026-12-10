@@ -61,6 +61,9 @@ import {
   upgradesOf,
   wearOf,
 } from './career';
+import { TitleVideo } from '../ui/titleVideo';
+import { ServiceMarkers } from '../scenery/serviceMarkers';
+import { pumpStopSet, serviceStops } from './services';
 
 const AUTOSTART = 'pahadi-bus.autostart';
 
@@ -85,6 +88,7 @@ interface RunStats {
   leftBehind: number;
   cowHit: boolean;
   fuelCost: number;
+  repairCost: number; // roadside mechanic at the ⛽ stops
   tyreT: number; // seconds the conductor has spent on the current flat
   emptyT: number; // seconds stood still with a dry tank
   fuelWarned: boolean;
@@ -140,6 +144,7 @@ export class Game {
   private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
   private daily: string | null = null; // YYYY-MM-DD when this page is the daily challenge
   private pumps = new Set<number>(); // stop indices with a petrol pump
+  private markers: ServiceMarkers; // yellow pins over chai / khaja / petrol / mechanic
   weather = new Weather();
   private rainFx: RainFx;
   private fogBase = 950; // fog far for the quality setting and landscape
@@ -151,6 +156,8 @@ export class Game {
   private wasNight = false;
   private readonly baseTraffic = CONFIG.traffic.density;
   private readonly baseFare = CONFIG.gameplay.farePerRealKm;
+  /** Pokhara Lakeside flythrough video behind the title menu. */
+  private titleVideo: TitleVideo;
 
   constructor(container: HTMLElement) {
     this.settings = loadSettings();
@@ -177,6 +184,7 @@ export class Game {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
     container.appendChild(this.renderer.domElement);
+    this.titleVideo = new TitleVideo(container);
 
     this.camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.15, 10000);
     this.scene.fog = new THREE.Fog('#c8dbe3', 140, 950);
@@ -191,6 +199,7 @@ export class Game {
     this.bus = new Bus(this.path, this.settings.bus, upgradesOf(this.progress, this.settings.bus));
     this.scene.add(this.bus.model.root);
     this.stops = new StopManager(this.path, this.scene);
+    this.markers = new ServiceMarkers(this.path, this.scene);
     this.hazards = new Hazards(this.path);
     this.traffic = new Traffic(this.path, this.scene);
     this.autopilot = new Autopilot(this.path, this.stops, this.traffic);
@@ -207,7 +216,11 @@ export class Game {
       const L = this.path.length;
       const N = 160;
       const heights = Array.from({ length: N }, (_, i) => this.path.heightAt((i / (N - 1)) * L));
-      this.hud.setRoute(heights, this.path.stops.slice(1).map((st) => ({ f: st.s / L, name: `${st.name} · ${Math.round(st.km)} km` })));
+      const svc = new Map(serviceStops(this.path).map((x) => [x.index, x]));
+      this.hud.setRoute(
+        heights,
+        this.path.stops.slice(1).map((st, k) => ({ f: st.s / L, name: `${st.name} · ${Math.round(st.km)} km`, services: svc.get(k + 1) })),
+      );
     }
     this.hud.onCamera = () => this.input.fire('camera');
     this.hud.onPause = () => this.input.fire('pause');
@@ -448,6 +461,7 @@ export class Game {
       leftBehind: 0,
       cowHit: false,
       fuelCost: 0,
+      repairCost: 0,
       tyreT: 0,
       emptyT: 0,
       fuelWarned: false,
@@ -477,7 +491,7 @@ export class Game {
   }
 
   private get money() {
-    return this.run.fares + this.run.tips + this.run.hornBonus - this.run.penalties - this.run.fuelCost;
+    return this.run.fares + this.run.tips + this.run.hornBonus - this.run.penalties - this.run.fuelCost - this.run.repairCost;
   }
 
   private toMenu() {
@@ -504,7 +518,9 @@ export class Game {
     const realKm = st[st.length - 1].km - st[0].km;
     this.menus.setTitleInfo(
       this.progress,
-      `${this.daily ? '📅 DAILY CHALLENGE · ' : ''}${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(this.departHour * 60)}${this.settings.timeOfDay === 'night' ? ' 🌙 night bus' : ''} · road #${activeRoadNo()}`,
+      `${this.daily ? '📅 DAILY CHALLENGE · ' : ''}${r.name} · ${r.real ? `${realKm} km real road` : 'practice'} · ${st.length - 2} stops${breaks ? ` · ${breaks} tea/khana breaks` : ''} · departs ${this.clockText(this.departHour * 60)}${this.settings.timeOfDay === 'night' ? ' 🌙 night bus' : ''}`,
+      // the road number is the seed of this run's generated road: handy for replaying one, not for the menu
+      `Road #${activeRoadNo()}: the bends, climbs and villages are generated fresh for each trip. Add ?road=${activeRoadNo()} to the address to drive this exact road again.`,
     );
     const dk = `daily-${todayKey()}-${r.id}`;
     const db = this.progress.bestByRoute[dk];
@@ -548,6 +564,7 @@ export class Game {
     this.bus.reset(this.path.stops[0].s + 10);
     this.jumpToStopFromUrl();
     this.bus.health = wearOf(this.progress, this.bus.typeId); // damage carries over until you pay for repairs
+    this.hud.resetHealth();
     this.bus.fuel = 1;
     this.bus.tankRange = Math.max(CONFIG.mechanics.tankMinRange, this.path.length * CONFIG.mechanics.tankRangeFrac);
     this.pumps = this.pumpStops();
@@ -562,7 +579,7 @@ export class Game {
     this.hud.setVisible(true);
     this.touch.setVisible(this.mobile);
     this.hud.toast(`Next stop: ${this.path.stops[1].name}`, 'info');
-    if (this.bus.health < 50) setTimeout(() => this.state === 'playing' && this.hud.toast(`🔧 Bus at ${Math.round(this.bus.health)}% health: repair it in the garage`, 'bad', 3500), 2500);
+    if (this.bus.health < 50) setTimeout(() => this.state === 'playing' && this.hud.toast(`🔧 Bus at ${Math.round(this.bus.health)}% health: a mechanic at the ⛽🔧 stops can patch it up`, 'bad', 3500), 2500);
     this.hud.setBreak(null);
     this.conductor.clear();
     this.conductor.say('depart', { dest: this.destStop }, { prio: 3 });
@@ -749,6 +766,7 @@ export class Game {
       hornBonus: r.hornBonus,
       penalties: r.penalties,
       fuelCost: r.fuelCost,
+      repairCost: r.repairCost,
       passengersCarried: this.stops.carried,
       avgComfort: avg,
       timeSec: r.time,
@@ -831,6 +849,7 @@ export class Game {
     this.rainFx.update(dt, this.camera.position, this.weather.rain, this.night);
     this.updateWipers(dt);
     this.world.update(dt, this.camera.position, this.bus.s);
+    this.markers.update(dt, this.bus.s, this.camera, this.state === 'playing' || this.state === 'paused');
     this.waterFx.update(dt);
     this.dust.update(dt, this.bus);
     {
@@ -841,7 +860,10 @@ export class Game {
     flagTime.value += dt;
     this.sky.update(this.camera, this.bus.model.root.position);
     this.mountains.update(this.camera);
-    this.renderer.render(this.scene, this.camera);
+    // title screens play the Pokhara Lakeside video; the bus picker keeps the bus close-up on the road
+    this.titleVideo.setVisible((this.state === 'menu' || this.state === 'loading') && this.menus.current !== 'garage');
+    // skip drawing the world while the video covers it (it shows again if the video cannot play)
+    if (!this.titleVideo.covering) this.renderer.render(this.scene, this.camera);
     this.fpsMeter.update(dt, this.renderer, this.scene);
   }
 
@@ -860,6 +882,10 @@ export class Game {
       if (a === 'controls') this.hud.toggleControls();
       if (a === 'autopilot') this.setAutopilot(!this.autopilot.on);
       if (a === 'look') this.toggleLook();
+      if (a === 'markers') {
+        this.markers.enabled = !this.markers.enabled;
+        this.hud.toast(this.markers.enabled ? '📍 Service markers on: ☕ chai, 🍛 khaja, ⛽🔧 petrol & mechanic' : '📍 Service markers off', 'info');
+      }
       if (a === 'camera') {
         const m = this.rig.cycle(bus);
         this.hud.toast(m === 'chase' ? '🎥 Chase camera' : m === 'cabin' ? '🎥 Driver cabin' : m === 'saloon' ? '🎥 Passenger cabin' : '🎥 Cinematic', 'info');
@@ -1101,9 +1127,17 @@ export class Game {
         if (e.stop.break) this.skippedMeal(e.stop.name);
         this.announceLeg(e.index);
       } else if (e.type === 'arrive') {
-        if (this.pumps.has(this.stops.next) && run.pumpToast !== this.stops.next && bus.fuel < 0.95) {
+        const needFuel = bus.fuel < 0.95;
+        const needFix = bus.health < CONFIG.mechanics.mechanicCap - 1;
+        if (this.pumps.has(this.stops.next) && run.pumpToast !== this.stops.next && (needFuel || needFix)) {
           run.pumpToast = this.stops.next;
-          this.hud.toast('⛽ Petrol pump here: wait in the stop box to fill up', 'info', 3500);
+          const cap = CONFIG.mechanics.mechanicCap;
+          const msg = needFuel && needFix
+            ? `⛽🔧 Pump and mechanic here: wait in the stop box to fill up and patch the bus (to ${cap}%)`
+            : needFix
+              ? `🔧 Mechanic here: wait in the stop box to patch the bus up (to ${cap}%)`
+              : '⛽ Petrol pump here: wait in the stop box to fill up';
+          this.hud.toast(msg, 'info', 4000);
         }
         if (!e.stop.break && e.stop.kind !== 'end') this.conductor.say('arrive', { place: e.stop }, { prio: 3 });
       } else if (e.type === 'boarded') {
@@ -1211,6 +1245,7 @@ export class Game {
       nextStopName: st ? st.name : 'Arrived',
       nextStopNe: st ? st.nameNe : '',
       distToStop: st ? st.s - bus.s : 0,
+      busS: bus.s,
       progress: clamp(bus.s / this.path.length, 0, 1),
       stopFractions: [],
       stopsDone: this.stops.next - 1,
@@ -1525,21 +1560,7 @@ export class Game {
 
   /** Stops with a petrol pump: the hotel stops and the town nearest the middle of the route. */
   private pumpStops(): Set<number> {
-    const st = this.path.stops;
-    const set = new Set<number>();
-    st.forEach((x, k) => k > 0 && k < st.length - 1 && x.break && set.add(k));
-    let mid = -1;
-    let best = 1e9;
-    st.forEach((x, k) => {
-      if (k === 0 || k === st.length - 1) return;
-      const d = Math.abs(x.s - this.path.length / 2);
-      if (d < best) {
-        best = d;
-        mid = k;
-      }
-    });
-    if (mid > 0) set.add(mid);
-    return set;
+    return pumpStopSet(this.path);
   }
 
   private onPuncture() {
@@ -1590,6 +1611,13 @@ export class Game {
       bus.fuel += add;
       run.fuelCost += add * M.fuelPrice;
       run.extraMin += add * 15; // ~15 clock minutes for a full tank
+    }
+    // roadside mechanic at the pump stops: patches the bus up to a cap, paid from the fares
+    if (stopped && this.atPump && !bus.flat && bus.health > 0 && bus.health < M.mechanicCap) {
+      const pts = Math.min(M.mechanicCap - bus.health, M.mechanicPerSec * dt);
+      bus.health += pts;
+      run.repairCost += pts * M.mechanicPrice;
+      run.extraMin += pts * M.mechanicMinPerPoint;
     }
     if (bus.fuel <= 0 && stopped) {
       run.emptyT += dt;
@@ -1653,8 +1681,15 @@ export class Game {
       return { text: '💥 Flat tyre! Stop so the conductor can change it', ok: false };
     }
     if (bus.fuel <= 0) return { text: Math.abs(bus.speed) < 0.5 ? '⛽ Waiting for a jerrycan…' : '⛽ Out of fuel: coast to a stop', ok: false };
-    if (Math.abs(bus.speed) < 0.5 && this.atPump && bus.fuel < 0.999)
-      return { text: `⛽ Filling up… ${Math.round(bus.fuel * 100)}%`, ok: true };
+    if (Math.abs(bus.speed) < 0.5 && this.atPump) {
+      const fixing = bus.health > 0 && bus.health < M.mechanicCap;
+      const filling = bus.fuel < 0.999;
+      const fix = `🔧 Mechanic patching the bus… ${Math.round(bus.health)}% / ${M.mechanicCap}%`;
+      const fill = `⛽ Filling up… ${Math.round(bus.fuel * 100)}%`;
+      if (fixing && filling) return { text: `${fill} · ${fix}`, ok: true };
+      if (fixing) return { text: fix, ok: true };
+      if (filling) return { text: fill, ok: true };
+    }
     if (bus.crankT > 0) return { text: '🔑 Cranking…', ok: true };
     if (!bus.engineOn) return { text: `🔑 Engine off: ${this.mobile ? 'tap 🔑' : 'press K'} to start`, ok: false };
     return null;
