@@ -67,7 +67,7 @@ export const CONFIG = {
     brakeCoolRate: 0.012, // fraction of heat lost per second (more with airflow)
     brakeFadeStart: 0.6, // brakes start fading above this temperature (0..1)
     brakeFadeMin: 0.45, // braking force left when fully cooked
-    engineHeatRate: 0.06, // heat per second at full throttle on a 10% climb
+    engineHeatRate: 0.018, // heat per second at full throttle on a 10% climb (~1 min flat out before it boils; lugging ×3)
     engineLugHeat: 3, // × when lugging a high gear at low revs
     engineCoolRate: 0.012,
     engineOverheat: 0.92, // power is cut above this…

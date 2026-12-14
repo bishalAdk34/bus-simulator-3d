@@ -794,6 +794,38 @@ function shelterGeometry(roof = '#3f6fa8'): THREE.BufferGeometry {
 
 const _o = { x: 0, z: 0 };
 
+/** Houses on ground falling away more than this (m) are skipped rather than stilted over a cliff. */
+const MAX_FOUNDATION = 9;
+
+/** Height of the footprint centre above the lowest footprint corner (0 on flat or rising ground). */
+function footprintDrop(path: RoadPath, s: number, side: 1 | -1, e: number, w: number, d: number): number {
+  const hw = path.width[path.idx(s)] * 0.5;
+  const yc = nearHeight(path, path.idx(s), side * (hw + e));
+  let lo = yc;
+  for (const ds of [-w / 2, 0, w / 2]) {
+    const i = path.idx(s + ds);
+    const h = path.width[i] * 0.5;
+    for (const de of [-d / 2, d / 2]) lo = Math.min(lo, nearHeight(path, i, side * (h + e + de)));
+  }
+  return yc - lo;
+}
+
+/** Add a stone foundation reaching `drop` (+ margin) below the house floor. Disposes `geo`. */
+function withFoundation(geo: THREE.BufferGeometry, w: number, d: number, drop: number): THREE.BufferGeometry {
+  const H = drop + 1.2;
+  const f = new GeoBuilder()
+    .box(w + 0.35, H, d + 0.35, 0, -H / 2 + 0.05, 0, '#6f685e')
+    .box(w + 0.5, 0.22, d + 0.5, 0, 0.0, 0, '#8a8277') // capping course under the floor
+    .build();
+  const merged = mergeGeometries([geo, f], false);
+  f.dispose();
+  if (!merged) return geo;
+  geo.dispose();
+  merged.computeBoundingSphere();
+  merged.computeBoundingBox();
+  return merged;
+}
+
 /** Put an object on the ground at (s, side*(hw+e)) facing the road. */
 export function placeFacingRoad(path: RoadPath, obj: THREE.Object3D, s: number, side: 1 | -1, e: number, yawOffset = 0, lift = 0) {
   const i = path.idx(s);
@@ -937,8 +969,12 @@ function buildVillagePart(path: RoadPath, chunk: Chunk, stop: StopInfo, k: numbe
       const layoutSkip = (L === 'oneSide' && side < 0 && rng.chance(0.85)) || (L === 'cluster' && side < 0 && rng.chance(0.5));
       const skip = layoutSkip || path.blocksChowk(sc, w / 2 + 1, side) || (side < 0 && (nearStop || (pumpHere && Math.abs(sc - pumpS) < SERVICE_SPOTS.pumpHalf + w / 2 + 2) || rng.chance(sideSkip))) || (side > 0 && (Math.abs(sc - (stop.s + 16)) < 5 || (!!stop.break && sc > stop.s + 19 && sc < stop.s + 44))) || rng.chance(vs.density < 0.6 ? 0.25 : 0.06);
       const e = (side > 0 ? 3.2 : 3.6) + d / 2 + rng.range(0, side > 0 ? 3 : 1.5) * (vs.density > 1.2 ? 0.3 : 1) + back + (L === 'scattered' ? rng.range(2, 9) : 0);
-      if (!skip && inChunk(sc)) {
-        const m = shadowMesh(geo);
+      // how far the ground falls away under the footprint (valley-side houses sit on steep drops)
+      const drop = !skip && inChunk(sc) ? footprintDrop(path, sc, side, e, w, d) : 0;
+      if (!skip && inChunk(sc) && drop <= MAX_FOUNDATION) {
+        // a tall dry-stone foundation down to the lowest corner, so the house never hangs in the air
+        const built = drop > 1.4 ? withFoundation(geo, w, d, drop) : geo;
+        const m = shadowMesh(built);
         placeFacingRoad(path, m, sc, side, e, rng.range(-0.06, 0.06));
         chunk.near.add(m);
         if (shop && vs.extras.includes('signs')) m.add(shopSign(rng, d, mustang));

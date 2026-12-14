@@ -383,7 +383,13 @@ export class Bus {
           let tc = 0.8 + 0.2 * Math.min(1, r / 0.6); // torque curve
           if (g >= 2 && r < 0.3) tc *= 0.25 + 2.5 * r; // lugging a high gear at low revs
           const torque = g > 0 ? B.gearTorque[g - 1] : 0.6;
-          a += dir * pedal * B.engineAccel * torque * tc * (this.overheated ? M.overheatPower : 1);
+          let push = pedal * B.engineAccel * torque * tc;
+          if (this.overheated) {
+            // limp mode: power is cut, but 1st / reverse can always crawl up the steepest grade
+            const crawl = g === 1 || g === -1 ? pedal * (Math.abs(gravityA) + B.rollingResist + 0.35) : 0;
+            push = Math.max(push * M.overheatPower, Math.min(push, crawl));
+          }
+          a += dir * push;
         }
         if (vd > 0.3) {
           // engine braking off-throttle (stronger in low gears), and hard when over-revving
@@ -394,6 +400,9 @@ export class Bus {
       }
     }
     if (input.handbrake) resist += B.handbrakeDecel;
+    // engine off (parked, cranking or stalled): the parking brake holds the bus where it stands,
+    // even on a steep grade, so it never creeps away before the key is turned
+    if (!running && av < 2.5) resist += Math.abs(gravityA) + B.handbrakeDecel;
     this.updateWear(dt, braking, pedal, slope, av);
 
     let nv = v + a * dt;
