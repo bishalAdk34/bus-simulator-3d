@@ -6,6 +6,7 @@ import { Rng } from '../utils/rng';
 import { GeoBuilder, vertexColorMaterial } from '../utils/geo';
 import { nearHeight } from './terrain';
 import { textTexture } from './textures';
+import { placeFacingRoad, signBoard } from './village';
 
 /**
  * Real-place set pieces (Muglin's bridge, the Manakamana cable car at Kurintar,
@@ -31,6 +32,7 @@ type LandmarkBuilder = (ctx: LandmarkCtx) => THREE.Object3D[];
 /** Filled in one place at a time, as reference photos arrive. */
 const BUILDERS: Partial<Record<LandmarkId, LandmarkBuilder>> = {
   muglin: buildMuglin,
+  daman: buildDaman,
 };
 
 /** How far (m) along the road around the stop a landmark may reach. */
@@ -251,5 +253,48 @@ function buildMuglin(ctx: LandmarkCtx): THREE.Object3D[] {
   }
 
   if (g.size) out.push(solid(g));
+  return out;
+}
+
+/**
+ * Daman on the Tribhuvan Rajpath: the round concrete view tower on the ridge
+ * above the road, where buses stop for tea and the whole Himalaya lines up.
+ */
+function buildDaman(ctx: LandmarkCtx): THREE.Object3D[] {
+  const { path, stop } = ctx;
+  const out: THREE.Object3D[] = [];
+  const ts = stop.s - 30;
+  if (ctx.inChunk(ts)) {
+    const g = new GeoBuilder();
+    const C = '#d9d4c8';
+    const H = 13;
+    g.cyl(3.4, 3.6, 0.6, 16, 0, 0.0, 0, '#8a8277'); // footing
+    g.cyl(2.2, 2.6, H, 12, 0, H / 2, 0, C); // shaft
+    for (let y = 2.5; y < H - 1; y += 3.2) g.cyl(2.65, 2.65, 0.18, 12, 0, y, 0, '#b9b2a4'); // floor bands
+    g.cyl(3.6, 3.6, 0.35, 16, 0, H + 0.2, 0, C); // viewing deck
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      g.box(0.08, 1.1, 0.08, Math.cos(a) * 3.45, H + 0.9, Math.sin(a) * 3.45, '#3f4a5a'); // railing posts
+    }
+    g.cyl(3.5, 3.5, 0.08, 16, 0, H + 1.45, 0, '#3f4a5a'); // top rail
+    g.cyl(0.18, 0.18, 2.6, 6, 0, H + 1.6, 0, '#7a7a7a'); // mast
+    g.cone(2.6, 1.6, 12, 0, H + 3.4, 0, '#a8342e'); // little red roof over the stair head
+    const m = solid(g);
+    placeFacingRoad(path, m, ts, 1, 15);
+    out.push(m);
+  }
+  if (ctx.inChunk(stop.s - 12)) {
+    const tex = textTexture(
+      [
+        { text: 'दामन भ्यू टावर', size: 30, color: '#fff' },
+        { text: 'DAMAN VIEW TOWER  ·  2322 m', size: 17, color: '#ffe14d' },
+      ],
+      '#1d4f91',
+      256,
+      112,
+      '#ffffff',
+    );
+    out.push(signBoard(path, stop.s - 12, 1, 1.4, tex, 1.9, 0.85, 1.7));
+  }
   return out;
 }

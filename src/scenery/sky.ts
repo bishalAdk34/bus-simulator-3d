@@ -128,7 +128,7 @@ export function skyAt(hour: number, day: TimePreset, evening: TimePreset): { pre
   return { preset: day, night: 0 };
 }
 
-const vert = /* glsl */ `
+export const SKY_VERT = /* glsl */ `
 varying vec3 vDir;
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
@@ -137,7 +137,7 @@ void main() {
   gl_Position.z = gl_Position.w; // push to far plane
 }`;
 
-const frag = /* glsl */ `
+export const SKY_FRAG = /* glsl */ `
 uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom;
 uniform vec3 sunDir; uniform vec3 sunColor;
 varying vec3 vDir;
@@ -158,6 +158,9 @@ export class Sky {
   uniforms: Record<string, THREE.IUniform>;
   sunDir = new THREE.Vector3();
   preset: TimePreset = PRESETS.day;
+  /** the realistic look lights with an environment map, so it turns the flat hemisphere fill down */
+  hemiScale = 1;
+  sunScale = 1;
 
   constructor(scene: THREE.Scene) {
     this.uniforms = {
@@ -168,8 +171,8 @@ export class Sky {
       sunColor: { value: new THREE.Color() },
     };
     const mat = new THREE.ShaderMaterial({
-      vertexShader: vert,
-      fragmentShader: frag,
+      vertexShader: SKY_VERT,
+      fragmentShader: SKY_FRAG,
       uniforms: this.uniforms,
       side: THREE.BackSide,
       depthWrite: false,
@@ -206,10 +209,10 @@ export class Sky {
     this.sunDir.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)).normalize();
     (this.uniforms.sunDir.value as THREE.Vector3).copy(this.sunDir);
     this.sun.color.set(p.sun);
-    this.sun.intensity = p.sunIntensity;
+    this.sun.intensity = p.sunIntensity * this.sunScale;
     this.hemi.color.set(p.hemiSky);
     this.hemi.groundColor.set(p.hemiGround);
-    this.hemi.intensity = p.hemiIntensity;
+    this.hemi.intensity = p.hemiIntensity * this.hemiScale;
     if (scene.fog) (scene.fog as THREE.Fog).color.set(p.fog);
     if (scene.background instanceof THREE.Color) scene.background.set(p.horizon);
     else scene.background = new THREE.Color(p.horizon);

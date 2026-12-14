@@ -1832,3 +1832,79 @@ body.mobile .hp-pct {
     margin-bottom: 10px;
   }
 }
+
+/* ---------------- title screen: live drive behind a left-hand menu column ---------------- */
+#attract-fade {
+  position: fixed;
+  inset: 0;
+  z-index: 5; /* over the 3D canvas, under the HUD and menus */
+  background: #07060c;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.7s ease;
+}
+#attract-fade.on {
+  opacity: 1;
+}
+#scr-title {
+  /* dark on the left behind the menu, clear on the right so the drive shows */
+  background:
+    linear-gradient(90deg, rgba(10, 8, 18, 0.86) 0, rgba(10, 8, 18, 0.62) 340px, rgba(10, 8, 18, 0.18) 560px, rgba(10, 8, 18, 0) 760px),
+    linear-gradient(0deg, rgba(10, 8, 18, 0.45) 0, rgba(10, 8, 18, 0) 28%);
+  place-items: center start;
+  padding-left: calc(clamp(18px, 4vw, 56px) + var(--safe-l));
+}
+#scr-title .card {
+  width: min(400px, 100%);
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+#scr-title .title {
+  text-align: left;
+}
+#scr-title .title h1 {
+  font-size: clamp(34px, 3.4vw, 52px);
+}
+#scr-title .flags {
+  margin-left: 0;
+}
+#scr-title .route-chip {
+  text-align: left;
+  margin: 0 0 14px;
+}
+#scr-title .btn {
+  text-align: left;
+  backdrop-filter: blur(6px);
+}
+#scr-title .btn.primary {
+  text-align: center;
+}
+#scr-title .statsline {
+  grid-template-columns: 1fr 2fr 1fr;
+}
+.live-tag {
+  position: fixed;
+  right: calc(20px + var(--safe-r));
+  bottom: calc(16px + var(--safe-b));
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: rgba(255, 255, 255, 0.8);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+.live-tag i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff3b3b;
+  margin-right: 6px;
+  animation: live-blink 1.6s infinite;
+}
+@keyframes live-blink {
+  50% {
+    opacity: 0.25;
+  }
+}

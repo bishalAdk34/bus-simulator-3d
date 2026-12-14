@@ -191,12 +191,12 @@ export class WaterFx {
     const wt = waterTexture();
     if (hill) {
       chunk.near.add(strip(17, 0.06, 3, new THREE.MeshLambertMaterial({ color: '#a9a596', side: THREE.DoubleSide })));
-      chunk.near.add(strip(6, 0.14, 5, new THREE.MeshLambertMaterial({ map: wt, color: '#9fbcb4', side: THREE.DoubleSide })));
+      chunk.near.add(strip(6, 0.14, 5, wetMat(new THREE.MeshLambertMaterial({ map: wt, color: '#9fbcb4', side: THREE.DoubleSide }))));
       this.buildHillBridge(path, chunk, cs, hAt, out);
       return;
     }
     chunk.near.add(strip(22, 0.06, 4, new THREE.MeshLambertMaterial({ color: '#d9cba6', side: THREE.DoubleSide })));
-    chunk.near.add(strip(6.5, 0.14, 8, new THREE.MeshLambertMaterial({ map: wt, color: '#b8d4d0', side: THREE.DoubleSide })));
+    chunk.near.add(strip(6.5, 0.14, 8, wetMat(new THREE.MeshLambertMaterial({ map: wt, color: '#b8d4d0', side: THREE.DoubleSide }))));
     // the bridge: deck sides, parapets and pillars
     const g = new GeoBuilder();
     const p0 = { x: 0, y: 0, z: 0 };
@@ -318,4 +318,10 @@ export class WaterFx {
     chunk.near.add(pts);
     this.mists.push({ points: pts, base, age, life, vel });
   }
+}
+
+/** Water surfaces are smooth in the realistic look (see look.ts). */
+function wetMat<T extends THREE.Material>(m: T): T {
+  m.userData.rough = 0.25;
+  return m;
 }

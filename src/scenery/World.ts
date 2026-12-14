@@ -57,6 +57,7 @@ export class World {
     this.waterTex.needsUpdate = true;
     this.waterTex.repeat.set(1, 1);
     this.riverMat = new THREE.MeshLambertMaterial({ map: this.waterTex, color: activeMap().valley.water });
+    this.riverMat.userData.rough = 0.22; // realistic look: wet, reflects the sky
     const L = CONFIG.road.chunkLength / path.step;
     for (let i0 = 0, k = 0; i0 < path.n - 1; i0 += L, k++) {
       const i1 = Math.min(i0 + L, path.n - 1);

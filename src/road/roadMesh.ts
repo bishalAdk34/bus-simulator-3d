@@ -13,6 +13,8 @@ export function roadMaterial(): THREE.MeshLambertMaterial {
       polygonOffsetUnits: -2,
       vertexColors: true, // tint: loose gravel / mud on road-works and landslide stretches
     });
+    _roadMat.userData.rough = activeMap().surface === 'gravel' ? 0.96 : 0.9; // dry, worn asphalt
+    _roadMat.userData.env = 0.55; // …that should not mirror the blue sky
     if (activeMap().surface !== 'gravel') {
       _roadMat.bumpMap = roadBumpTexture();
       _roadMat.bumpScale = 1.2;

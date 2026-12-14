@@ -3,7 +3,7 @@ import { addSongs, listSongs, removeSong, type StoredSong } from '../audio/songS
 import { rupees } from './hud';
 import { BUS_ORDER, BUS_TYPES, type BusId } from '../bus/busTypes';
 import { MAP_ORDER, MAPS, routeById } from '../game/maps';
-import { BREAK_INFO, ROUTE_ORDER } from '../game/routes';
+import { BREAK_INFO, OPEN_ROUTES, ROUTE_ORDER } from '../game/routes';
 import {
   BUS_PRICE,
   BUS_REP,
@@ -111,7 +111,8 @@ export class Menus {
           </div>
           <div class="stat-tile" title="Your highest score on any route"><small>Best score</small><b id="t-best">0</b></div>
         </div>
-      </div>`);
+      </div>
+      <div class="live-tag"><i></i>LIVE · <span id="t-live"></span></div>`);
     const bars = (n: number) => `<span class="pips">${[1, 2, 3, 4, 5].map((k) => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>`;
     this.make('garage', 'title-bg', `
       <div class="card garage">
@@ -569,6 +570,12 @@ export class Menus {
     this.setProgress(p);
   }
 
+  /** Caption over the title-screen drive: where the bus is right now. */
+  setLive(text: string) {
+    const el = this.screens['title'].querySelector('#t-live') as HTMLElement;
+    if (el.textContent !== text) el.textContent = text;
+  }
+
   showCrash(msg: string, canContinue: boolean) {
     (this.screens['crash'].querySelector('#crash-msg') as HTMLElement).textContent = msg;
     (this.screens['crash'].querySelector('[data-act="continue"]') as HTMLElement).classList.toggle('hidden', !canContinue);
@@ -606,8 +613,8 @@ export class Menus {
 function repHint(p: Progress): string {
   const unlocks: { at: number; what: string; runs?: number }[] = [
     ...BUS_ORDER.filter((id) => BUS_REP[id] > 0).map((id) => ({ at: BUS_REP[id], what: BUS_TYPES[id].name })),
-    // routes after the third also need 3★ (see routeLock)
-    ...ROUTE_ORDER.slice(3).map((id) => ({ at: 3, what: routeById(id).name, runs: 4 })),
+    // routes after the fourth also need 3★ (see routeLock)
+    ...ROUTE_ORDER.slice(OPEN_ROUTES + 1).map((id) => ({ at: 3, what: routeById(id).name, runs: 4 })),
   ];
   const next = unlocks.filter((u) => u.at > p.reputation).sort((a, b) => a.at - b.at)[0];
   if (!next) return 'Top driver: everything unlocked';

@@ -1,6 +1,6 @@
 import type { BusId } from '../bus/busTypes';
 import type { Progress } from './save';
-import { ROUTE_ORDER } from './routes';
+import { OPEN_ROUTES, ROUTE_ORDER } from './routes';
 
 /**
  * Career economy: the wallet, buying buses, upgrades, repairs, reputation,
@@ -146,12 +146,12 @@ export function stars(rep: number): string {
   return '★'.repeat(full) + (half ? '½' : '') + '☆'.repeat(Math.max(0, 5 - full - (half ? 1 : 0)));
 }
 
-/** Real routes after the first two open up as you build a career. Practice landscapes are always open. */
+/** Real routes after the first OPEN_ROUTES open up as you build a career. Practice landscapes are always open. */
 export function routeLock(p: Progress, id: string): string | null {
   const i = ROUTE_ORDER.indexOf(id);
-  if (i < 2) return null;
-  const needRuns = i === 2 ? 2 : 4;
-  const needRep = i === 2 ? 0 : 3;
+  if (i < OPEN_ROUTES) return null;
+  const needRuns = i === OPEN_ROUTES ? 2 : 4;
+  const needRep = i === OPEN_ROUTES ? 0 : 3;
   if (p.routesCompleted < needRuns) return `Finish ${needRuns} routes to unlock`;
   if (p.reputation < needRep) return `Needs ${needRep}★ reputation`;
   return null;

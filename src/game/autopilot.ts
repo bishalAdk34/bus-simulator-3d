@@ -33,6 +33,8 @@ export class Autopilot {
   holdAtStop: () => boolean = () => false;
   private honkedAt = new WeakSet<object>();
   on = false;
+  /** title-screen drive: ignore bus stops and keep rolling (no stop / door logic) */
+  cruise = false;
   /** last target speed (m/s), for the HUD badge */
   target = 0;
   private phase: Phase = 'drive';
@@ -95,8 +97,10 @@ export class Autopilot {
     const hw = p.widthAt(bus.s) * 0.5;
 
     // ---------------- stop state machine ----------------
-    const cur = st.current;
-    if (this.phase === 'drive' && bus.doorsOpen && !st.inZone(bus)) this.actions.push('doors'); // never drive with doors open
+    const cur = this.cruise ? null : st.current;
+    if (this.cruise) {
+      /* title-screen drive: no stops */
+    } else if (this.phase === 'drive' && bus.doorsOpen && !st.inZone(bus)) this.actions.push('doors'); // never drive with doors open
     if (this.phase === 'drive' && cur && st.inZone(bus) && Math.abs(v) < 0.3 && !bus.doorsOpen) {
       this.phase = 'atStop';
       this.stopIdx = st.next;
@@ -149,7 +153,9 @@ export class Autopilot {
     if (bus.brakeTemp > 0.45) vT *= 1 - Math.min(0.4, (bus.brakeTemp - 0.45) * 0.9);
     if (bus.flat) vT = 0;
     // the next bus stop: come to rest at the middle of the box
-    if (this.phase !== 'drive') vT = 0;
+    if (this.cruise) {
+      /* title-screen drive: roll past the stops */
+    } else if (this.phase !== 'drive') vT = 0;
     else if (cur) {
       const dist = cur.s - bus.s;
       if (dist > -6) {

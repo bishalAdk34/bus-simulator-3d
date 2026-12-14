@@ -61,7 +61,8 @@ import {
   upgradesOf,
   wearOf,
 } from './career';
-import { TitleVideo } from '../ui/titleVideo';
+import { AttractDirector } from './attract';
+import { Look } from '../scenery/look';
 import { ServiceMarkers } from '../scenery/serviceMarkers';
 import { pumpStopSet, serviceStops } from './services';
 
@@ -138,7 +139,8 @@ export class Game {
   private clock = new THREE.Timer();
   private busEvents: BusEvent[] = [];
   private attractAngle = 0;
-  private viewShifted = false;
+  /** projection shift: garage = bus above the picker card, title = bus right of the menu column */
+  private viewShift: '' | 'garage' | 'title' = '';
   debugCam = false;
   private lastHorn: HornId | '' = '';
   private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
@@ -156,8 +158,17 @@ export class Game {
   private wasNight = false;
   private readonly baseTraffic = CONFIG.traffic.density;
   private readonly baseFare = CONFIG.gameplay.farePerRealKm;
-  /** Pokhara Lakeside flythrough video behind the title menu. */
-  private titleVideo: TitleVideo;
+  /** title screen: the bus drives itself behind the menu while a director cuts between shots */
+  private attract!: AttractDirector;
+  private titleAuto!: Autopilot;
+  private attractT = 0;
+  private attractStuck = 0;
+  private attractFade = 0; // >0: fading to black before the respawn
+  private wasGarage = false;
+  /** sky hour on the title screen (null while driving) */
+  private titleHour: number | null = null;
+  /** PBR materials, sky lighting, AO and grade (see scenery/look.ts) */
+  gfx!: Look;
 
   constructor(container: HTMLElement) {
     this.settings = loadSettings();
@@ -184,13 +195,13 @@ export class Game {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
     container.appendChild(this.renderer.domElement);
-    this.titleVideo = new TitleVideo(container);
 
     this.camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.15, 10000);
     this.scene.fog = new THREE.Fog('#c8dbe3', 140, 950);
 
     this.path = new RoadPath();
     this.sky = new Sky(this.scene);
+    this.gfx = new Look(this.renderer, this.scene, this.camera, this.sky);
     this.mountains = new Mountains(CONFIG.seed, this.settings.quality === 'low' ? 0.6 : 1);
     this.scene.add(this.mountains.group);
 
@@ -209,6 +220,10 @@ export class Game {
     this.rainFx = new RainFx(this.scene);
     this.dust.enabled = activeMap().surface === 'gravel';
     this.rig = new CameraRig(this.camera, this.path);
+    this.attract = new AttractDirector(this.camera, this.path, container);
+    this.titleAuto = new Autopilot(this.path, this.stops, this.traffic);
+    this.titleAuto.cruise = true;
+    this.titleAuto.on = true;
     if (!this.mobile) this.rig.attachMouse(this.renderer.domElement);
 
     this.hud = new Hud();
@@ -324,6 +339,8 @@ export class Game {
     fog.near = fog.far * 0.14;
     if (this.sky) this.updateSky(0, true);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.gfx?.setQuality(q);
+    this.gfx?.setSize(window.innerWidth, window.innerHeight);
   }
 
   private wireMenus() {
@@ -499,9 +516,10 @@ export class Game {
     this.crashFx?.clear();
     this.state = 'menu';
     this.setAutopilot(false);
-    this.traffic.clear();
     this.stops.reset();
-    this.bus.reset(this.path.stops[0].s + 10);
+    // golden morning, a bright day or late-afternoon light behind the title
+    this.titleHour = [7.2, 9.5, 16.9][Math.floor(Math.random() * 3)];
+    this.startAttract();
     this.rig.mode = 'chase';
     this.hud.setVisible(false);
     this.touch.setVisible(false);
@@ -543,11 +561,10 @@ export class Game {
       return;
     }
     this.driven = true;
+    this.titleHour = null;
+    this.attract.setFade(false);
     if (!owns(this.progress, this.bus.typeId)) this.setBus(this.progress.ownedBuses[0]);
-    if (this.viewShifted) {
-      this.viewShifted = false;
-      this.camera.clearViewOffset();
-    }
+    this.setViewShift('');
     this.audio.start();
     this.audio.resume();
     if (this.mobile) {
@@ -562,6 +579,7 @@ export class Game {
     this.traffic.clear();
     this.stops.reset();
     this.bus.reset(this.path.stops[0].s + 10);
+    this.bus.autoGear = this.settings.transmission !== 'manual'; // the title drive used the automatic box
     this.jumpToStopFromUrl();
     this.bus.health = wearOf(this.progress, this.bus.typeId); // damage carries over until you pay for repairs
     this.hud.resetHealth();
@@ -788,13 +806,14 @@ export class Game {
   }
 
   private onResize() {
-    if (this.viewShifted) {
-      this.viewShifted = false; // re-applied next frame with the new size
+    if (this.viewShift) {
+      this.viewShift = ''; // re-applied next frame with the new size
       this.camera.clearViewOffset();
     }
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.gfx.setSize(window.innerWidth, window.innerHeight);
   }
 
   // ---------------- main loop ----------------
@@ -815,19 +834,26 @@ export class Game {
     }
 
     // camera
-    if (this.state === 'menu' || this.state === 'loading') {
-      // attract mode: slow front three-quarter sweep along the road (stays clear of houses)
+    // the bus picker shows the bus parked at the start; back on the title it drives again
+    const inGarage = this.state === 'menu' && this.menus.current === 'garage';
+    if (inGarage !== this.wasGarage) {
+      this.wasGarage = inGarage;
+      if (inGarage) {
+        this.traffic.clear();
+        this.bus.reset(this.path.stops[0].s + 10);
+        this.attract.setFade(false);
+      } else if (this.state === 'menu') this.startAttract();
+    }
+    if (this.state === 'menu' && !inGarage) this.updateAttract(dt);
+    else if (this.state === 'menu' || this.state === 'loading') {
+      // loading and the bus picker: slow front three-quarter sweep round the bus
       this.attractAngle += dt;
       const b = this.bus.model.root.position;
       const a = this.bus.heading - 0.08 + 0.3 * Math.sin(this.attractAngle * 0.18);
       const r = CONFIG.bus.length * 1.25;
       // in the bus picker, shift the projection so the bus sits above the card
       const garage = this.menus.current === 'garage';
-      if (garage !== this.viewShifted) {
-        this.viewShifted = garage;
-        if (garage) this.camera.setViewOffset(window.innerWidth, window.innerHeight, 0, window.innerHeight * 0.26, window.innerWidth, window.innerHeight);
-        else this.camera.clearViewOffset();
-      }
+      this.setViewShift(garage ? 'garage' : '');
       this.camera.position.set(b.x + Math.cos(a) * r, b.y + 3.6 + Math.sin(this.attractAngle * 0.13) * 1.2, b.z + Math.sin(a) * r);
       this.camera.lookAt(b.x, b.y + 2.2, b.z);
       if (this.camera.fov !== CONFIG.camera.fov) {
@@ -860,11 +886,61 @@ export class Game {
     flagTime.value += dt;
     this.sky.update(this.camera, this.bus.model.root.position);
     this.mountains.update(this.camera);
-    // title screens play the Pokhara Lakeside video; the bus picker keeps the bus close-up on the road
-    this.titleVideo.setVisible((this.state === 'menu' || this.state === 'loading') && this.menus.current !== 'garage');
-    // skip drawing the world while the video covers it (it shows again if the video cannot play)
-    if (!this.titleVideo.covering) this.renderer.render(this.scene, this.camera);
+    this.gfx.update(dt);
+    this.gfx.render();
     this.fpsMeter.update(dt, this.renderer, this.scene);
+  }
+
+  private setViewShift(m: '' | 'garage' | 'title') {
+    if (m === this.viewShift) return;
+    this.viewShift = m;
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    if (m === 'garage') this.camera.setViewOffset(W, H, 0, H * 0.26, W, H);
+    else if (m === 'title') this.camera.setViewOffset(W, H, -Math.min(260, W * 0.15), 0, W, H);
+    else this.camera.clearViewOffset();
+  }
+
+  /** Title screen: put the bus back at the start of the route and let it drive itself. */
+  private startAttract() {
+    const bus = this.bus;
+    this.traffic.clear();
+    bus.reset(this.path.stops[0].s + 30);
+    bus.grip = 1;
+    bus.autoGear = true;
+    bus.startEngineNow();
+    this.titleAuto.reset();
+    this.attractT = this.attractStuck = this.attractFade = 0;
+    this.attract.reset(bus);
+    this.attract.setFade(false);
+  }
+
+  /** One title-screen frame: autopilot drives (past the stops), traffic moves, the director films it. */
+  private updateAttract(dt: number) {
+    const bus = this.bus;
+    // wide screens: centre the shot in the open area right of the menu column
+    this.setViewShift(window.innerWidth > 900 && window.innerWidth > window.innerHeight ? 'title' : '');
+    this.attractT += dt;
+    if (this.attractFade > 0) {
+      this.attractFade -= dt;
+      if (this.attractFade <= 0) this.startAttract();
+    } else {
+      const end = this.path.stops[this.path.stops.length - 1].s - 120;
+      this.attractStuck = Math.abs(bus.speed) < 0.5 || bus.state !== 'driving' ? this.attractStuck + dt : 0;
+      if (this.attractT > 150 || bus.s > end || this.attractStuck > 6) {
+        this.attractFade = 0.8;
+        this.attract.setFade(true);
+      }
+    }
+    const di = this.titleAuto.update(dt, bus);
+    this.titleAuto.takeActions(); // no doors / horn on the title screen
+    if (bus.state === 'driving' && !bus.engineOn && bus.crankT <= 0) bus.startEngineNow();
+    const steps = Math.ceil(dt / (1 / 120));
+    for (let k = 0; k < steps; k++) bus.update(dt / steps, di);
+    this.traffic.update(dt, bus);
+    this.attract.update(dt, bus);
+    const leg = this.path.legAt(bus.s);
+    this.menus.setLive(`${activeRoute().name} · ${leg.title}`);
   }
 
   private updatePlaying(dt: number, actions: string[]) {
@@ -1477,7 +1553,7 @@ export class Game {
    * Sky, light, fog and lamps from the clock and the weather. Cheap blend, so
    * it's recomputed about once a second (or now, with `force`).
    */
-  private updateSky(dt: number, force = false) {
+  updateSky(dt: number, force = false) {
     this.skyT += dt;
     this.hazeT += dt;
     if (!force && this.skyT < 0.5) return;
@@ -1485,7 +1561,7 @@ export class Game {
     const m = activeMap();
     const day = { ...PRESETS.day, ...(m.sky.day ?? {}) };
     const eve = { ...PRESETS.evening, ...(m.sky.evening ?? {}) };
-    const min = this.state === 'playing' || this.state === 'paused' || this.state === 'crashed' || this.state === 'complete' ? this.clockMin : this.departHour * 60;
+    const min = this.state === 'playing' || this.state === 'paused' || this.state === 'crashed' || this.state === 'complete' ? this.clockMin : this.titleHour !== null ? this.titleHour * 60 : this.departHour * 60;
     const { preset, night } = skyAt(min / 60, day, eve);
     this.night = night;
     const W = this.weather;
@@ -1692,6 +1768,7 @@ export class Game {
     }
     if (bus.crankT > 0) return { text: '🔑 Cranking…', ok: true };
     if (!bus.engineOn) return { text: `🔑 Engine off: ${this.mobile ? 'tap 🔑' : 'press K'} to start`, ok: false };
+    if (bus.overheated) return { text: `🌡 Engine overheated: power cut. Ease off the gas${bus.autoGear ? '' : ' and use 1st'} to let it cool`, ok: false };
     return null;
   }
 
@@ -1739,3 +1816,4 @@ const FOG_SKY: TimePreset = {
 
 const _fxP = new THREE.Vector3();
 const _fxN = new THREE.Vector3();
+

@@ -87,7 +87,7 @@ export function resolveLeg(p: LegPlan): LegStyle {
 }
 
 /** Hand-built set pieces for real places (src/scenery/landmarks.ts). */
-export type LandmarkId = 'muglin' | 'kurintar' | 'malekhu' | 'nagdhunga' | 'kalanki';
+export type LandmarkId = 'muglin' | 'kurintar' | 'malekhu' | 'nagdhunga' | 'kalanki' | 'daman';
 
 export type VillageKind = 'bazaar' | 'pass' | 'forest' | 'riverside' | 'hamlet' | 'orchard' | 'town';
 

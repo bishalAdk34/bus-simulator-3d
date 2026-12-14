@@ -4,8 +4,8 @@
  *
  *   npm run dev                                      (in another terminal)
  *   node scripts/record-lakeside.mjs                 → out/pokhara-lakeside.mp4 (1920×1080, 30 fps, one loop)
- *   node scripts/record-lakeside.mjs --title         → also replace the title-menu video (src/assets/video/lakeside-title.*)
- *                                                      with this recording (off by default: that video is a hand-picked file)
+ *   node scripts/record-lakeside.mjs --title         → also write web-sized copies to src/assets/video/lakeside-title.*
+ *                                                      (the game's title screen no longer uses them: it shows a live drive)
  *   (don't edit project files while it records: a dev-server reload would end the run)
  *   node scripts/record-lakeside.mjs --resume        → carry on from the last saved frame after an interruption
  *   node scripts/record-lakeside.mjs --stages        → out/making-of/stage-N.png (one still per build stage; skips ones already saved)

@@ -35,6 +35,8 @@ export interface RouteDef {
   legs: LegPlan[]; // stops.length - 1
   destShort: [string, string]; // milestones: [Nepali, ROMAN]
   real: boolean; // false for the short practice landscapes
+  /** take the Himalaya on the horizon from another landscape (e.g. the Langtang–Everest line) */
+  peaksFrom?: MapId;
 }
 
 export const BREAK_INFO: Record<BreakKind, { minutes: number; ne: string; en: string; icon: string; hunger: number }> = {
@@ -185,9 +187,43 @@ export const ROUTES: Record<string, RouteDef> = {
       { kind: 'plains', title: 'Last stretch to Butwal, Churia hills ahead', titleNe: 'बुटवल तिर', forest: 0.6 },
     ],
   },
+  'naubise-hetauda': {
+    id: 'naubise-hetauda',
+    name: 'Naubise → Hetauda (Rajpath)',
+    nameNe: 'नौबिसे → हेटौंडा (राजपथ)',
+    blurb: 'Tribhuvan Rajpath: Nepal’s oldest highway and its most famous ghumti road. Switchback after switchback over the Mahabharat range, through Tamang villages and cabbage fields, past the Daman view tower, then the long twisting oralo down to the Rapti.',
+    baseMap: 'hills',
+    peaksFrom: 'nagarkot',
+    seed: 8803,
+    lengthM: 24000,
+    departHour: 7,
+    driveHours: 5,
+    real: true,
+    destShort: ['हेटौंडा', 'HETAUDA'],
+    // approximate km along the Rajpath from the Naubise junction
+    stops: [
+      { name: 'Naubise', nameNe: 'नौबिसे', km: 0, village: village('bazaar', { extras: ['signs', 'stalls', 'gate'] }) },
+      { name: 'Tistung', nameNe: 'टिस्टुङ', km: 15, village: village('hamlet', { density: 0.8, thatch: 0.3, extras: ['dhara'] }) },
+      { name: 'Palung', nameNe: 'पालुङ', km: 35, village: village('bazaar', { density: 1.1, extras: ['stalls', 'signs', 'school'] }), break: 'khana', hotel: ['पालुङ भान्छा घर', 'PALUNG BHANCHHA GHAR'] },
+      { name: 'Daman', nameNe: 'दामन', km: 50, village: village('pass', { landmark: 'daman', density: 0.8, extras: ['gate', 'signs'] }), break: 'tea', hotel: ['दामन चिया पसल', 'DAMAN TEA HOUSE'] },
+      { name: 'Simbhanjyang', nameNe: 'सिमभञ्ज्याङ', km: 58, village: village('pass', { density: 0.6, flagStrings: 8, extras: ['gate'] }) },
+      { name: 'Bhainse', nameNe: 'भैंसे', km: 88, village: village('hamlet', { density: 0.7, extras: ['dhara', 'bridge'] }) },
+      { name: 'Hetauda', nameNe: 'हेटौंडा', km: 104, village: village('town', { density: 1.7, extras: ['signs', 'stalls', 'gate'], depth: 6, floor: 1 }) },
+    ],
+    legs: [
+      { kind: 'climb', title: 'Naubise ghumtis: switchback after switchback up to Tistung. Low gear!', titleNe: 'नौबिसेको घुम्ती उकालो', hairpin: 0.85, curveR: [24, 55], narrow: 0.5, feature: 'ladder' },
+      { kind: 'terraces', title: 'Palung valley: cabbage and potato fields on every bend', titleNe: 'पालुङको फाँट', hairpin: 0.45, narrow: 0.45, grade: [0.0, 0.05] },
+      { kind: 'climb', title: 'Ukalo to Daman. The Himalaya opens up on the right', titleNe: 'दामन उकालो', hairpin: 0.75, curveR: [26, 60], narrow: 0.35 },
+      { kind: 'ridge', title: 'Over Simbhanjyang, rhododendron forest in the clouds', titleNe: 'सिमभञ्ज्याङ डाँडा', forest: 0.95, hairpin: 0.3, narrow: 0.3 },
+      { kind: 'descent', title: 'The long ghumti oralo to Bhainse. Use the engine brake!', titleNe: 'भैंसे ओरालो, घुम्ती नै घुम्ती', hairpin: 0.9, curveR: [24, 50], grade: [-0.11, -0.07], narrow: 0.55, feature: 'ladder' },
+      { kind: 'forest', title: 'Along the Rapti through sal forest into Hetauda', titleNe: 'राप्ती किनार, हेटौंडा', hillScale: 0.7, grade: [-0.04, 0.0] },
+    ],
+  },
 };
 
-export const ROUTE_ORDER = ['pokhara-kathmandu', 'kathmandu-chitwan', 'pokhara-beni', 'kathmandu-butwal'];
+export const ROUTE_ORDER = ['pokhara-kathmandu', 'kathmandu-chitwan', 'naubise-hetauda', 'pokhara-beni', 'kathmandu-butwal'];
+/** The first routes in ROUTE_ORDER are open from the start (see career.ts routeLock). */
+export const OPEN_ROUTES = 3;
 export const DEFAULT_ROUTE = 'pokhara-kathmandu';
 
 /** Lowercase ASCII slug for clip filenames: "Abu Khaireni" → "abu-khaireni". */
