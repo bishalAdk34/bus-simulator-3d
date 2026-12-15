@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "voices": "python scripts/gen-voices.py",
-    "record:lakeside": "node scripts/record-lakeside.mjs"
+    "record:lakeside": "node scripts/record-lakeside.mjs",
+    "record:title": "node scripts/record-title.mjs"
   },
   "dependencies": {
     "three": "0.187.0"

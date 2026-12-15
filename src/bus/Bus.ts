@@ -72,6 +72,7 @@ export class Bus {
   private shakeT = 0;
   /** body bounce on loose gravel / mud (visual) */
   private bounce = 0;
+  private bounceV = 0;
   private wheelSpin = 0;
   scraping = false;
   events: BusEvent[] = [];
@@ -437,10 +438,21 @@ export class Bus {
     // ---- ground: follow the road / terrain under the four wheels ----
     if (!this.followGround(dt, lat)) return;
     // rattling over loose gravel, mud and rough ground
+    // The body sits on springs: each stone or rut the wheels roll over kicks it, and the
+    // suspension turns the kicks into a slow, damped heave and sway (~1.6 Hz), not a buzz.
     const rough = Math.max(p.roughAt(this.s), this.offRoad * 0.8);
-    this.shakeT += dt * (8 + Math.abs(nv) * 2.2);
-    const amp = rough * Math.min(1, Math.abs(nv) / 6) * 0.055;
-    this.bounce = amp * (Math.sin(this.shakeT * 2.3) + 0.6 * Math.sin(this.shakeT * 3.7 + 1.1));
+    this.shakeT -= Math.abs(nv) * dt; // metres to the next bump
+    if (this.shakeT <= 0) {
+      this.shakeT = 1.4 + Math.random() * 2.2;
+      if (rough > 0.02) {
+        const k = rough * Math.min(1, Math.abs(nv) / 7);
+        this.bounceV += (Math.random() * 2 - 1) * 0.22 * k;
+        this.rollV += (Math.random() * 2 - 1) * 0.06 * k;
+      }
+    }
+    const w = 10; // rad/s: the body's natural frequency on its springs
+    this.bounceV += (-w * w * this.bounce - 2 * 0.45 * w * this.bounceV) * dt;
+    this.bounce = clamp(this.bounce + this.bounceV * dt, -0.06, 0.06);
     // spring-damped body roll
     const rollTarget = clamp(-lat * B.bodyRollFactor, -0.09, 0.09);
     this.rollV += ((rollTarget - this.roll) * 40 - this.rollV * 7) * dt;
@@ -717,7 +729,7 @@ export class Bus {
     this.wreck.start(this.x, this.y, this.z, this.heading, this.slopePitch, this.groundRoll + this.roll, _v, angVel);
     this.state = 'tumbling';
     this.tumbleCause = cause;
-    this.roll = this.rollV = this.dive = this.bounce = 0;
+    this.roll = this.rollV = this.dive = this.bounce = this.bounceV = 0;
     this.model.pitch.rotation.set(0, 0, 0);
     this.model.body.rotation.set(0, 0, 0);
     this.model.body.position.y = 0;

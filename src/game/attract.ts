@@ -11,7 +11,7 @@ import { groundH } from '../scenery/ground';
  * driving games show themselves off. The driving is done by Game (autopilot in
  * cruise mode); this class only owns the camera and the fade-to-black.
  */
-type Shot = 'chase' | 'drone' | 'roadside' | 'front' | 'wheel' | 'cabin';
+type Shot = 'chase' | 'drone' | 'roadside' | 'front' | 'wheel' | 'cabin' | 'aerial';
 
 const SHOT_LEN: Record<Shot, [number, number]> = {
   chase: [6, 8],
@@ -20,6 +20,7 @@ const SHOT_LEN: Record<Shot, [number, number]> = {
   front: [5, 7],
   wheel: [4, 5],
   cabin: [6, 8],
+  aerial: [1e9, 1e9],
 };
 
 const _a = new THREE.Vector3();
@@ -38,6 +39,10 @@ export class AttractDirector {
   /** which side of the bus the wheel shot sits on (+1 / −1, bus-local z) */
   private wheelSide = 1;
   private fadeEl: HTMLDivElement;
+  /** Only the slow aerial orbit, no cuts (recording the title-screen video). */
+  aerialOnly = false;
+  /** world heading the aerial orbit starts from */
+  private aerialA0 = 0;
 
   constructor(
     private camera: THREE.PerspectiveCamera,
@@ -54,7 +59,11 @@ export class AttractDirector {
   /** Start over (new attract run): open on a chase shot. */
   reset(bus: Bus) {
     this.last = [];
-    this.cut('chase', bus);
+    if (this.aerialOnly) {
+      const i = this.path.idx(bus.s + 20);
+      this.aerialA0 = Math.atan2(this.path.tz[i], this.path.tx[i]);
+    }
+    this.cut(this.aerialOnly ? 'aerial' : 'chase', bus);
   }
 
   /** Black fade over the scene (0 = clear, 1 = black). */
@@ -77,7 +86,37 @@ export class AttractDirector {
     const fx = Math.cos(bus.heading);
     const fz = Math.sin(bus.heading);
     let fov = CONFIG.camera.fov;
-    if (this.shot === 'drone') {
+    if (this.shot === 'aerial') {
+      // high over the valley, behind and to the open side, swinging slowly round the bus
+      // drone up over the hillside behind the bus, looking across it and out over the valley
+      // to the far ridges; the heading follows the road only slowly, so hairpins swing through
+      const t = this.shotT;
+      const i = this.path.idx(bus.s + 20);
+      const roadH = Math.atan2(this.path.tz[i], this.path.tx[i]);
+      let dh = roadH - this.aerialA0;
+      while (dh > Math.PI) dh -= Math.PI * 2;
+      while (dh < -Math.PI) dh += Math.PI * 2;
+      this.aerialA0 += dh * (1 - Math.exp(-0.35 * dt));
+      const h = this.aerialA0 - t * 0.025;
+      const tx = Math.cos(h);
+      const tz = Math.sin(h);
+      // hill side = +d, along (−tz, tx) of the road direction
+      _a.set(bp.x - tx * 24 - tz * 20, bp.y + 22, bp.z - tz * 24 + tx * 20);
+      const g = groundH(this.path, _a.x, _a.z, bus.idx);
+      if (_a.y < g + 9) _a.y = g + 9;
+      _b.set(bp.x + tx * 14 + tz * 22, bp.y - 2, bp.z + tz * 14 - tx * 22);
+      if (this.fresh) {
+        this.pos.copy(_a);
+        this.look.copy(_b);
+        this.fresh = false;
+      } else {
+        this.pos.lerp(_a, 1 - Math.exp(-2.5 * dt));
+        this.look.lerp(_b, 1 - Math.exp(-2.5 * dt));
+      }
+      cam.position.copy(this.pos);
+      cam.lookAt(this.look);
+      fov = 55;
+    } else if (this.shot === 'drone') {
       // high and behind, looking down the road ahead: the ghumtis stack up below
       const t = this.shotT / this.shotLen;
       const back = 30 - 12 * t;

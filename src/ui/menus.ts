@@ -111,8 +111,7 @@ export class Menus {
           </div>
           <div class="stat-tile" title="Your highest score on any route"><small>Best score</small><b id="t-best">0</b></div>
         </div>
-      </div>
-      <div class="live-tag"><i></i>LIVE · <span id="t-live"></span></div>`);
+      </div>`);
     const bars = (n: number) => `<span class="pips">${[1, 2, 3, 4, 5].map((k) => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>`;
     this.make('garage', 'title-bg', `
       <div class="card garage">
@@ -568,12 +567,6 @@ export class Menus {
     chip.textContent = routeText;
     chip.title = routeTip;
     this.setProgress(p);
-  }
-
-  /** Caption over the title-screen drive: where the bus is right now. */
-  setLive(text: string) {
-    const el = this.screens['title'].querySelector('#t-live') as HTMLElement;
-    if (el.textContent !== text) el.textContent = text;
   }
 
   showCrash(msg: string, canContinue: boolean) {

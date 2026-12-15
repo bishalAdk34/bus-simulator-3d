@@ -1884,30 +1884,6 @@ body.mobile .hp-pct {
 #scr-title .statsline {
   grid-template-columns: 1fr 2fr 1fr;
 }
-.live-tag {
-  position: fixed;
-  right: calc(20px + var(--safe-r));
-  bottom: calc(16px + var(--safe-b));
-  font-size: 12px;
-  letter-spacing: 1px;
-  color: rgba(255, 255, 255, 0.8);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
-  pointer-events: none;
-}
-.live-tag i {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #ff3b3b;
-  margin-right: 6px;
-  animation: live-blink 1.6s infinite;
-}
-@keyframes live-blink {
-  50% {
-    opacity: 0.25;
-  }
-}
 
 /* service buttons: shown while parked at a chiya pasal or petrol pump */
 #services {

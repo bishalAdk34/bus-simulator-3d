@@ -44,7 +44,14 @@ export class Look {
   /** debug / tuning: ambient occlusion on / off */
   ao = true;
   /** lighting balance of the realistic look: environment (sky) light, flat hemisphere fill, sun */
-  tune = { env: 0.4, hemi: 0.12, sun: 1.22, ao: 1.2, skyTint: 0.55 };
+  tune = { env: 0.85, hemi: 0.3, sun: 1.22, ao: 0.9, skyTint: 0.55 };
+  /**
+   * 0..1 how overcast the daytime sky is (rain / fog, not night). Under cloud the sun
+   * fades but the whole sky glows, so shade gets more skylight, and the eye opens up
+   * a little: the scene goes soft and grey, not dark.
+   */
+  private overcast = 0;
+  private baseExposure = 1.3;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -72,9 +79,20 @@ export class Look {
     this.buildPost();
   }
 
+  /** Set by the weather (see `overcast`); call before the sky preset is applied. */
+  setOvercast(o: number) {
+    o = Math.round(THREE.MathUtils.clamp(o, 0, 1) * 20) / 20;
+    if (o === this.overcast) return;
+    this.overcast = o;
+    this.sky.hemiScale = this.tune.hemi * (1 + 1.5 * o);
+    this.renderer.toneMappingExposure = this.baseExposure * (1 + 0.22 * o);
+    this.envKey = '';
+  }
+
   /** Apply `tune` (lighting balance) now: call after changing it. */
   retune() {
-    this.sky.hemiScale = this.tune.hemi;
+    this.baseExposure = this.renderer.toneMappingExposure / (1 + 0.22 * this.overcast);
+    this.sky.hemiScale = this.tune.hemi * (1 + 1.5 * this.overcast);
     this.sky.sunScale = this.tune.sun;
     this.envKey = ''; // re-capture the environment
     this.sweep();
@@ -138,7 +156,7 @@ export class Look {
     this.envRT?.dispose();
     this.envRT = rt;
     this.scene.environment = rt.texture;
-    this.scene.environmentIntensity = this.tune.env * (0.6 + 0.4 * Math.min(1, p.sunIntensity / 2.3));
+    this.scene.environmentIntensity = this.tune.env * (0.6 + 0.4 * Math.min(1, p.sunIntensity / 2.3)) * (1 + 1.3 * this.overcast);
   }
 
   // ---------------------------------------------------------------- post
@@ -357,12 +375,12 @@ class FinishPass extends Pass {
           #endif
           c = srgb(aces(c));
           float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-          c = mix(c, c * c * (3.0 - 2.0 * c), 0.3); // gentle S-curve
+          c = mix(c, c * c * (3.0 - 2.0 * c), 0.12); // a hint of S-curve (more crushes the shade)
           c += vec3(0.022, 0.008, -0.018) * smoothstep(0.45, 1.0, l) + vec3(-0.01, 0.0, 0.018) * (1.0 - smoothstep(0.0, 0.4, l));
           float l2 = dot(c, vec3(0.2126, 0.7152, 0.0722));
           c = mix(vec3(l2), c, 1.08);
           vec2 q = (vUv - 0.5) * vec2(aspect, 1.0);
-          c *= 1.0 - 0.2 * smoothstep(0.35, 1.05, length(q));
+          c *= 1.0 - 0.08 * smoothstep(0.45, 1.05, length(q));
           gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
         }`,
     });

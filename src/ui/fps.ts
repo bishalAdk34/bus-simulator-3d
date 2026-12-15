@@ -34,6 +34,17 @@ export class FpsMeter {
     else if (this.mode === 'off') this.setMode('compact');
   }
 
+  /** Nothing is being drawn (the title video covers the screen): hide the stale reading, restart the count. */
+  idle(on: boolean) {
+    this.el.style.visibility = on ? 'hidden' : '';
+    if (on) {
+      this.frames = 0;
+      this.t = 0;
+      this.worstMs = 0;
+      this.last = performance.now();
+    }
+  }
+
   private setMode(m: Mode) {
     this.mode = m;
     this.el.classList.toggle('hidden', m === 'off');

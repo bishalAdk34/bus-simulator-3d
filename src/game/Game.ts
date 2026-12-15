@@ -62,6 +62,7 @@ import {
   wearOf,
 } from './career';
 import { AttractDirector } from './attract';
+import { TitleVideo } from '../ui/titleVideo';
 import { Look } from '../scenery/look';
 import { ServiceMarkers } from '../scenery/serviceMarkers';
 import { foodLabel, pumpStopSet, SERVICE_SPOTS, serviceStops } from './services';
@@ -170,6 +171,10 @@ export class Game {
   private wasGarage = false;
   /** sky hour on the title screen (null while driving) */
   private titleHour: number | null = null;
+  /** looping aerial video behind the title menu (the 3D world is not drawn under it) */
+  private titleVideo: TitleVideo;
+  /** ?title=record: the frozen-clock aerial shot that scripts/record-title.mjs films */
+  private titleRec = false;
   /** PBR materials, sky lighting, AO and grade (see scenery/look.ts) */
   gfx!: Look;
 
@@ -196,7 +201,7 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // filmic response: brighter highlights roll off softly, shadows keep colour
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.3;
     container.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.15, 10000);
@@ -227,6 +232,13 @@ export class Game {
     this.dust.enabled = activeMap().surface === 'gravel';
     this.rig = new CameraRig(this.camera, this.path);
     this.attract = new AttractDirector(this.camera, this.path, container);
+    this.titleVideo = new TitleVideo(container);
+    try {
+      this.titleRec = new URLSearchParams(location.search).get('title') === 'record';
+    } catch {
+      /* ignore */
+    }
+    this.attract.aerialOnly = this.titleRec;
     this.titleAuto = new Autopilot(this.path, this.stops, this.traffic);
     this.titleAuto.cruise = true;
     this.titleAuto.on = true;
@@ -271,13 +283,29 @@ export class Game {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state === 'playing') this.pause();
     });
-    this.renderer.setAnimationLoop(() => this.frame());
+    // recording the title video: once the menu is up, frames only advance when the recorder steps them
+    this.renderer.setAnimationLoop(() => {
+      if (!(this.titleRec && this.state === 'menu')) this.frame();
+    });
 
     const focus = this.bus.model.root.position.clone();
     void this.world
       .prebuildAsync(focus, this.mobile ? 420 : 650, (f) => this.menus.setLoading(f))
       .then(() => {
         this.toMenu();
+        if (this.titleRec) {
+          (window as unknown as { titleRec: unknown }).titleRec = {
+            ready: true,
+            /** advance n frames of exactly 1/30 s */
+            step: (n = 1) => {
+              for (let k = 0; k < n; k++) this.frame(1 / 30);
+            },
+            /** start the aerial shot over from where the bus is now */
+            aim: () => this.attract.reset(this.bus),
+            info: () => ({ s: Math.round(this.bus.s), speed: +this.bus.speed.toFixed(1), state: this.bus.state }),
+          };
+          return;
+        }
         // "Drive again" reloaded the page for a new road: go straight into the run
         let auto = false;
         try {
@@ -526,7 +554,7 @@ export class Game {
     this.setAutopilot(false);
     this.stops.reset();
     // golden morning, a bright day or late-afternoon light behind the title
-    this.titleHour = [7.2, 9.5, 16.9][Math.floor(Math.random() * 3)];
+    this.titleHour = this.titleRec ? 9.5 : [7.2, 9.5, 16.9][Math.floor(Math.random() * 3)];
     this.startAttract();
     this.rig.mode = 'chase';
     this.hud.setVisible(false);
@@ -828,10 +856,19 @@ export class Game {
   }
 
   // ---------------- main loop ----------------
-  private frame() {
+  private frame(fixedDt?: number) {
     this.clock.update();
-    const dt = Math.min(this.clock.getDelta(), 1 / 20);
+    const dt = fixedDt ?? Math.min(this.clock.getDelta(), 1 / 20);
     const actions = this.input.consume();
+
+    // title menu: the looping aerial video covers the screen, so nothing is simulated or drawn
+    const onTitle = this.state === 'menu' && this.menus.current !== 'garage' && !this.titleRec;
+    this.titleVideo.setVisible(onTitle);
+    this.fpsMeter.idle(onTitle);
+    if (onTitle) {
+      this.wasGarage = false;
+      return;
+    }
 
     if (this.state === 'playing' || this.state === 'complete') this.conductor.update(dt);
     if (this.state === 'playing') this.updatePlaying(dt, actions);
@@ -853,7 +890,7 @@ export class Game {
         this.traffic.clear();
         this.bus.reset(this.path.stops[0].s + 10);
         this.attract.setFade(false);
-      } else if (this.state === 'menu') this.startAttract();
+      } else if (this.state === 'menu' && this.titleRec) this.startAttract();
     }
     if (this.state === 'menu' && !inGarage) this.updateAttract(dt);
     else if (this.state === 'menu' || this.state === 'loading') {
@@ -916,7 +953,9 @@ export class Game {
   private startAttract() {
     const bus = this.bus;
     this.traffic.clear();
-    bus.reset(this.path.stops[0].s + 30);
+    // the recorded aerial opens just before a ghumti ladder when the route has one
+    const ladder = this.titleRec ? this.path.setPieces.find((p) => p.kind === 'ladder') : undefined;
+    bus.reset(ladder ? ladder.s0 - 60 : this.path.stops[0].s + 30);
     bus.grip = 1;
     bus.autoGear = true;
     bus.startEngineNow();
@@ -950,8 +989,6 @@ export class Game {
     for (let k = 0; k < steps; k++) bus.update(dt / steps, di);
     this.traffic.update(dt, bus);
     this.attract.update(dt, bus);
-    const leg = this.path.legAt(bus.s);
-    this.menus.setLive(`${activeRoute().name} · ${leg.title}`);
   }
 
   private updatePlaying(dt: number, actions: string[]) {
@@ -1578,6 +1615,7 @@ export class Game {
       p = blendPreset(preset, blendPreset(grey, NIGHT, night * 0.85), 0.75 * murk);
       p.headlights = preset.headlights || murk > 0.5;
     }
+    this.gfx.setOvercast(murk * (1 - night));
     this.sky.apply(p, this.scene);
     // the mountain haze recolours every vertex: only when it really changed
     if (force || (this.hazeT > 3 && p.haze !== this.lastHaze)) {
