@@ -625,6 +625,8 @@ export function setActiveRoute(id: string, road?: number): MapDef {
     ...(route.peaksFrom ? { peaks: MAPS[route.peaksFrom].peaks } : {}),
   };
   Object.assign(CONFIG.road, BASE_ROAD, active.road, { length: route.lengthM });
+  CONFIG.road.width *= CONFIG.road.widthScale;
+  CONFIG.road.narrowWidth *= CONFIG.road.widthScale;
   CONFIG.seed = active.seed;
   return active;
 }

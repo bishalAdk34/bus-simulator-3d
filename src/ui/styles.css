@@ -1908,3 +1908,95 @@ body.mobile .hp-pct {
     opacity: 0.25;
   }
 }
+
+/* service buttons: shown while parked at a chiya pasal or petrol pump */
+#services {
+  position: absolute;
+  left: calc(12px + var(--safe-l));
+  top: calc(284px + var(--safe-t));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 2;
+  pointer-events: auto;
+}
+#services .svc-btn {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  min-height: 48px;
+  color: #fff;
+  font-family: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#services .svc-btn > * {
+  position: relative;
+}
+#services .svc-btn > .svc-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: rgba(40, 150, 80, 0.75);
+  transition: width 0.2s linear;
+}
+#services.hidden {
+  display: none;
+}
+#services .svc-txt {
+  flex: 1;
+}
+#services .svc-ico {
+  font-size: 24px;
+}
+#services .svc-txt b,
+#services .svc-txt small {
+  display: block;
+}
+#services .svc-txt b {
+  font-size: 15px;
+}
+#services .svc-txt small {
+  font-size: 12px;
+  opacity: 0.85;
+}
+#services .svc-btn:hover {
+  filter: brightness(1.2);
+}
+#services .svc-btn.off {
+  opacity: 0.6;
+}
+body.mobile #services {
+  left: 50%;
+  top: auto;
+  bottom: calc(96px + var(--safe-b));
+  transform: translateX(-50%);
+  flex-direction: row;
+  gap: 5px;
+}
+body.mobile #services kbd {
+  display: none;
+}
+body.mobile #services .svc-btn {
+  width: 118px;
+  padding: 6px 7px;
+  gap: 6px;
+  white-space: normal;
+}
+body.mobile #services .svc-ico {
+  font-size: 18px;
+}
+body.mobile #services .svc-txt b {
+  font-size: 12px;
+  line-height: 1.15;
+}
+body.mobile #services .svc-txt small {
+  font-size: 10px;
+  line-height: 1.15;
+}

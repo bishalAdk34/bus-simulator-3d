@@ -418,6 +418,8 @@ export class Person {
   userData: Record<string, unknown> = {};
   /** waving the bus down */
   wave = false;
+  /** bent to a job with both hands (filling the tank, fixing the bus) */
+  working = false;
   private delay = 0;
   private afterDelay: (() => void) | null = null;
   private climbing = 0;
@@ -487,7 +489,13 @@ export class Person {
         R.elR.rotation.x = -0.4;
         R.head.rotation.y = 0;
       } else R.shR.rotation.z = damp(R.shR.rotation.z, 0, 4, dt);
-      R.upper.rotation.x = damp(R.upper.rotation.x, stoop, 3, dt);
+      if (this.working) {
+        R.shL.rotation.x = damp(R.shL.rotation.x, -1.1, 6, dt);
+        R.shR.rotation.x = -1.15 + Math.sin(this.phase * 5) * 0.14;
+        R.elL.rotation.x = R.elR.rotation.x = -0.45;
+        R.head.rotation.y = 0;
+      }
+      R.upper.rotation.x = damp(R.upper.rotation.x, this.working ? 0.3 : stoop, 3, dt);
       return;
     }
     const pos = this.group.position;
@@ -557,7 +565,7 @@ export class Person {
     R.kneeL.rotation.x = damp(R.kneeL.rotation.x, Math.max(0, c) * 0.9 * g + 0.03, 14, dt);
     R.kneeR.rotation.x = damp(R.kneeR.rotation.x, Math.max(0, -c) * 0.9 * g + 0.03, 14, dt);
     // arms swing opposite, elbows a little bent
-    if (!this.wave || g > 0) {
+    if ((!this.wave && !this.working) || g > 0) {
       R.shL.rotation.x = damp(R.shL.rotation.x, s * amp * 0.75, 10, dt);
       R.shR.rotation.x = damp(R.shR.rotation.x, -s * amp * 0.75, 10, dt);
       R.elL.rotation.x = damp(R.elL.rotation.x, -0.15 - Math.max(0, s) * 0.35 * g, 10, dt);

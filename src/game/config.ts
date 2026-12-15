@@ -11,6 +11,7 @@ export const CONFIG = {
     sampleStep: 1, // spline sample spacing (m)
     width: 7.0, // normal two-lane width (m)
     narrowWidth: 5.4, // narrow sections
+    widthScale: 1.15, // × every route's road width (normal, narrow and squeezed sections)
     narrowChance: 0.22, // fraction of the route that is narrow
     minRadius: 22, // tightest bend radius (m)
     maxHeadingDeg: 72, // max swing of heading from the main valley direction
@@ -27,6 +28,8 @@ export const CONFIG = {
     wheelBase: 5.6,
     wheelRadius: 0.52,
     maxSpeed: 19, // m/s on flat (~68 km/h)
+    speedScale: 1.2, // × every bus type's top speed (19 m/s → ~82 km/h)
+    accelScale: 1.1, // × every bus type's pull, so the higher top speed is reachable
     maxReverse: 4,
     engineAccel: 1.75, // m/s² at standstill with full throttle
     brakeDecel: 5.2, // m/s² service brake
@@ -99,6 +102,11 @@ export const CONFIG = {
     chaseHeight: 5.2, // slightly steeper angle: see over the roof down the street
     chaseLookAhead: 14, // aim further up the road so the bus sits lower in frame
     chaseStiffness: 4.0,
+    recenterDelay: 2.5, // s after the last mouse orbit / head-look before the view eases back (0 = never)
+    recenterRate: 1.5, // how fast it eases back
+    roadLookBlend: 0.7, // 0 = look straight off the nose, 1 = look at the road further on (shows bends)
+    roadHeadingBlend: 0.35, // how far the camera turns toward the road ahead before the bus does
+    roadHeadingAhead: 12, // m ahead where that road direction is read
     fov: 62,
     cabinFov: 70,
   },
@@ -121,7 +129,7 @@ export const CONFIG = {
     microSpeed: 12.5,
     microDwell: 5, // s the rival micro sits at a stop
     yieldSec: 8, // a honked-at tractor / truck keeps to the edge this long
-    oneLaneWidth: 5.8, // road narrower than this: big trucks can't pass, someone must back up
+    oneLaneWidth: 5.8 * 1.15, // road narrower than this: big trucks can't pass, someone must back up (× road.widthScale)
     standoffWait: 2.5, // s both stopped before the truck reverses
     reverseSpeed: 2.5,
     animalPenalty: { cow: 2500, goat: 800, dog: 300 } as Record<string, number>,

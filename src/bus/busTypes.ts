@@ -508,8 +508,9 @@ export function applyBusType(id: BusId, up: Upgrades = noUpgrades()): BusType {
   const t = BUS_TYPES[id] ?? BUS_TYPES.pahadi;
   Object.assign(CONFIG.bus, BASE_BUS, t.physics);
   const m = upgradeMuls(up);
+  CONFIG.bus.maxSpeed *= BASE_BUS.speedScale;
   CONFIG.bus.brakeDecel *= m.brakeDecel;
-  CONFIG.bus.engineAccel *= m.engineAccel;
+  CONFIG.bus.engineAccel *= m.engineAccel * BASE_BUS.accelScale;
   CONFIG.bus.brakeHeat *= m.brakeFade;
   CONFIG.bus.height = t.look.lowerH + t.look.upperH + 0.62;
   CONFIG.gameplay.capacity = t.capacity;

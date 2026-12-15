@@ -6,6 +6,7 @@ import { Person, randomLook, type PersonLook } from './people';
 import { Rng } from '../utils/rng';
 import { nearHeight } from '../scenery/terrain';
 import { BREAK_INFO, type BreakKind } from './routes';
+import { SERVICE_SPOTS, serviceStops } from './services';
 
 /** Who is riding: changes the fare, the tip and how much bumps upset them. */
 export type PaxType = 'regular' | 'student' | 'elderly' | 'tourist' | 'farmer';
@@ -40,7 +41,7 @@ export type StopEvent =
   | { type: 'arrive'; stop: StopInfo; index: number }
   | { type: 'served'; stop: StopInfo; index: number }
   | { type: 'missed'; stop: StopInfo; index: number; stranded: number }
-  | { type: 'breakStart'; stop: StopInfo; kind: BreakKind }
+  | { type: 'breakStart'; stop: StopInfo; index: number; kind: BreakKind }
   | { type: 'breakEnd'; stop: StopInfo; kind: BreakKind }
   | { type: 'breakOver'; stop: StopInfo }
   | { type: 'leftBehind'; stop: StopInfo; count: number }
@@ -49,6 +50,9 @@ export type StopEvent =
 type BreakPhase = 'out' | 'rest' | 'return';
 
 interface BreakState {
+  stop: StopInfo;
+  index: number; // stop index (a called chiya break can be at a stop already served)
+  s0: number; // where the bus stood when it began
   kind: BreakKind;
   phase: BreakPhase;
   t: number;
@@ -76,6 +80,8 @@ export class StopManager {
   private spawnedFor = -1;
   private brk: BreakState | null = null;
   private breakDone = false;
+  private breaksTaken = new Set<number>(); // stop indices where everyone has had a break
+  private teaWanted = -1; // the driver asked for a chiya break at this stop
   events: StopEvent[] = [];
   lastServedS: number;
   /** clock minutes that passed this frame because of a break */
@@ -108,11 +114,13 @@ export class StopManager {
     this.exchange = null;
     this.brk = null;
     this.breakDone = false;
+    this.teaWanted = -1;
     this.spawnedFor = -1;
   }
 
   reset() {
     this.clearPeople();
+    this.breaksTaken.clear();
     this.next = 1;
     this.carried = 0;
     this.riders = [];
@@ -354,12 +362,43 @@ export class StopManager {
   }
 
   /** Break overlay info (null when no break is running). */
-  get breakInfo(): { kind: BreakKind; phase: BreakPhase; frac: number; secsLeft: number; off: number; back: number } | null {
+  get breakInfo(): { kind: BreakKind; phase: BreakPhase; frac: number; secsLeft: number; off: number; back: number; stop: StopInfo } | null {
     const b = this.brk;
     if (!b) return null;
     const G = CONFIG.breaks;
     const total = b.phase === 'rest' ? G.restSec : b.phase === 'return' ? G.returnSec : G.outSec;
-    return { kind: b.kind, phase: b.phase, frac: 1 - Math.max(0, b.t) / total, secsLeft: Math.max(0, b.t), off: b.off, back: Math.floor(b.back) };
+    return { kind: b.kind, phase: b.phase, frac: 1 - Math.max(0, b.t) / total, secsLeft: Math.max(0, b.t), off: b.off, back: Math.floor(b.back), stop: b.stop };
+  }
+
+  /** Index of the stop whose shops the bus is beside (stop box to just past the pump), or -1. */
+  shopsAt(bus: Bus): number {
+    if (bus.d >= 0.3) return -1;
+    const st = this.path.stops;
+    for (let k = 1; k < st.length - 1; k++) {
+      const past = bus.s - st[k].s;
+      if (past > -CONFIG.gameplay.stopZoneLength / 2 - 1.5 && past < SERVICE_SPOTS.reach) return k;
+    }
+    return -1;
+  }
+
+  /** Passengers can get on and off here: in the stop box, or parked at the stop's shops / pump. */
+  canServe(bus: Bus): boolean {
+    return this.inZone(bus) || this.shopsAt(bus) === this.next;
+  }
+
+  /** Stop index where a chiya / khana break can be called right now, or -1. */
+  teaAt(bus: Bus): number {
+    if (this.brk || this.teaWanted >= 0) return -1;
+    const k = this.shopsAt(bus);
+    return k < 0 || this.breaksTaken.has(k) ? -1 : k;
+  }
+
+  /** "T": break at the shops beside the bus, once anyone getting on or off is done. The doors must be opened too. */
+  callTea(bus: Bus): boolean {
+    const k = this.teaAt(bus);
+    if (k < 0) return false;
+    this.teaWanted = k;
+    return true;
   }
 
   /** "F": finish the rest early (passengers come straight back). */
@@ -417,15 +456,15 @@ export class StopManager {
   private buildMarkings(scene: THREE.Scene) {
     const busMat = this.stopTexture('BUS STOP', null);
     let hotelMat: THREE.MeshLambertMaterial | null = null;
+    const pumps = serviceStops(this.path).filter((x) => x.fuel);
     const L = CONFIG.gameplay.stopZoneLength;
-    for (let k = 1; k < this.path.stops.length; k++) {
-      const st = this.path.stops[k];
+    const paint = (at: number, mat: THREE.MeshLambertMaterial) => {
       const pos: number[] = [];
       const uv: number[] = [];
       const idx: number[] = [];
       const steps = 8;
       for (let r = 0; r <= steps; r++) {
-        const s = st.s - L / 2 + (L * r) / steps;
+        const s = at - L / 2 + (L * r) / steps;
         const hw = this.path.widthAt(s) * 0.5;
         for (const [d, u] of [
           [-hw + 0.25, 0],
@@ -445,10 +484,14 @@ export class StopManager {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geo.setIndex(idx);
       geo.computeVertexNormals();
-      const mat = st.break ? (hotelMat ??= this.stopTexture('HOTEL', 'BUS STOP')) : busMat;
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = true;
       scene.add(mesh);
+    };
+    for (const st of this.path.stops.slice(1)) paint(st.s, st.break ? (hotelMat ??= this.stopTexture('HOTEL', 'BUS STOP')) : busMat);
+    if (pumps.length) {
+      const fuelMat = this.stopTexture('PETROL', 'MECHANIC');
+      for (const x of pumps) paint(x.stop.s + SERVICE_SPOTS.pump, fuelMat);
     }
   }
 
@@ -522,10 +565,13 @@ export class StopManager {
     return new THREE.Vector3(out.x, y, out.z);
   }
 
-  private startBreak(st: StopInfo, bus: Bus) {
-    const kind = st.break!;
+  private startBreak(index: number, bus: Bus) {
+    const st = this.path.stops[index];
+    const kind = st.break ?? 'tea'; // a plain chiya pasal
+    this.breaksTaken.add(index);
+    this.teaWanted = -1;
     const off = this.riders.length;
-    const b: BreakState = { kind, phase: 'out', t: CONFIG.breaks.outSec, off, back: 0, walkers: [], hurry: false, skip: false };
+    const b: BreakState = { stop: st, index, s0: bus.s, kind, phase: 'out', t: CONFIG.breaks.outSec, off, back: 0, walkers: [], hurry: false, skip: false };
     // the visible ones walk round the front of the bus and across to the hotel
     const front = bus.s + CONFIG.bus.length * 0.5 + 2.2;
     const n = Math.min(off, CONFIG.breaks.visibleWalkers);
@@ -548,11 +594,12 @@ export class StopManager {
       });
     }
     this.brk = b;
-    this.events.push({ type: 'breakStart', stop: st, kind });
+    this.events.push({ type: 'breakStart', stop: st, index, kind });
   }
 
-  private updateBreak(dt: number, st: StopInfo, bus: Bus) {
+  private updateBreak(dt: number, bus: Bus) {
     const b = this.brk!;
+    const st = b.stop;
     const G = CONFIG.breaks;
     for (const p of b.walkers) p.update(dt);
     if (b.phase === 'out') {
@@ -596,20 +643,21 @@ export class StopManager {
       }
       if (b.back >= b.off && b.walkers.length === 0) {
         this.brk = null;
-        this.breakDone = true;
+        if (b.index === this.next) this.breakDone = true;
         this.events.push({ type: 'breakOver', stop: st });
       }
     }
   }
 
   /** Driving off with people still at the hotel: they are left behind. */
-  private abandonBreak(st: StopInfo) {
+  private abandonBreak() {
     const b = this.brk!;
+    const st = b.stop;
     const left = Math.max(0, Math.ceil(b.off - b.back - 0.01));
     for (let k = 0; k < left && this.riders.length; k++) this.riders.splice(Math.floor(this.rng.next() * this.riders.length), 1);
     for (const p of b.walkers) this.group.remove(p.group);
     this.brk = null;
-    this.breakDone = true;
+    if (b.index === this.next) this.breakDone = true;
     if (left > 0) this.events.push({ type: 'leftBehind', stop: st, count: left });
   }
 
@@ -640,7 +688,7 @@ export class StopManager {
 
     const stopped = Math.abs(bus.speed) < CONFIG.gameplay.stopMaxSpeed;
     const last = this.next === this.path.stops.length - 1;
-    if (!this.exchange && bus.doorsOpen && stopped && this.inZone(bus)) {
+    if (!this.exchange && bus.doorsOpen && stopped && !this.brk && this.canServe(bus)) {
       const off = this.riders.filter((r) => r.dest <= this.next).length;
       const space = this.maxRiders - (this.riders.length - off);
       this.exchange = { queueOff: off, queueOn: this.waiting.slice(0, Math.max(0, space)), t: 0.6, active: true, boarding: 0 };
@@ -705,7 +753,9 @@ export class StopManager {
             ex.boarding++;
             const boardKm = st.km;
             this.waiting = this.waiting.filter((w) => w !== p); // now a walker (never updated twice)
-            p.walkTo(this.doorWorld(bus, 0.25), () => {
+            const door = this.doorWorld(bus, 0.25);
+            p.speed = Math.max(p.speed, Math.min(3.2, p.group.position.distanceTo(door) / 6)); // parked up at the pump: they jog over
+            p.walkTo(door, () => {
               if (!bus.doorsOpen || Math.abs(bus.speed) > 0.6) {
                 // doors shut in their face: they shrug and walk back to the roadside
                 ex.boarding--;
@@ -731,16 +781,19 @@ export class StopManager {
       }
     }
 
-    // tea / khana break once the normal exchange is done
-    if (ex && !ex.active && st.break && !last) {
-      if (!this.brk && !this.breakDone && bus.doorsOpen && this.riders.length > 0) this.startBreak(st, bus);
-      if (this.brk) {
-        const leaving = !this.inZone(bus) && Math.abs(bus.speed) > 1.5;
-        if (leaving) this.abandonBreak(st);
-        else {
-          this.updateBreak(dt, st, bus);
-          return; // not served until everyone is back (or left behind)
-        }
+    // tea / khana break once the normal exchange is done: at hotel stops by itself, at any chiya pasal if the driver calls it
+    if (!this.brk && !ex?.active) {
+      if (this.teaWanted >= 0) {
+        if (bus.doorsOpen && stopped) this.startBreak(this.teaWanted, bus);
+        else this.teaWanted = -1; // doors shut or rolling again: changed their mind
+      } else if (ex && st.break && !last && !this.breakDone && bus.doorsOpen && this.riders.length > 0) this.startBreak(this.next, bus);
+    }
+    if (this.brk) {
+      const leaving = Math.abs(bus.speed) > 1.5 && Math.abs(bus.s - this.brk.s0) > 5;
+      if (leaving) this.abandonBreak();
+      else {
+        this.updateBreak(dt, bus);
+        return; // not served until everyone is back (or left behind)
       }
     }
 
@@ -782,7 +835,7 @@ export class StopManager {
         if (!bus.doorsOpen) return { text: `Open the doors (${doorKey})! Passengers are coming back`, ok: false };
         return { text: `Passengers getting back on (${Math.floor(b.back)}/${b.off})… ${mobile ? '📯' : 'H'} horn to hurry them`, ok: true };
       }
-      return { text: `${info.icon} ${info.en} at ${st.name}. Wait, or ${mobile ? 'tap ⏩' : 'press F'} to call them back early`, ok: true };
+      return { text: `${info.icon} ${info.en} at ${b.stop.name}. Wait, or ${mobile ? 'tap ⏩' : 'press F'} to call them back early`, ok: true };
     }
     if (this.exchange?.active) return { text: `Passengers getting on and off at ${st.name}…`, ok: true };
     if (this.exchange && !this.exchange.active) {
@@ -793,6 +846,8 @@ export class StopManager {
       if (this.inZone(bus)) {
         if (Math.abs(bus.speed) >= CONFIG.gameplay.stopMaxSpeed) return { text: 'Stop the bus inside the box', ok: false };
         if (!bus.doorsOpen) return { text: `Open the doors (${doorKey})`, ok: true };
+      } else if (this.canServe(bus) && Math.abs(bus.speed) < CONFIG.gameplay.stopMaxSpeed && !bus.doorsOpen) {
+        return { text: `Open the doors (${doorKey}) for ${st.name} passengers`, ok: true };
       } else if (dist > 0) {
         if (st.break) return { text: `${BREAK_INFO[st.break].icon} ${BREAK_INFO[st.break].en} stop ahead: ${st.name}. Pull into the HOTEL box`, ok: false };
         return { text: `Bus stop ahead: ${st.name}. Pull into the yellow box`, ok: false };

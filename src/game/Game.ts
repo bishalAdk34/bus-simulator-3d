@@ -29,7 +29,7 @@ import { CameraRig } from './cameras';
 import type { HornId } from '../audio/AudioEngine';
 import { StopManager } from './stops';
 import { Traffic } from '../traffic/Traffic';
-import { Hud, rupees } from '../ui/hud';
+import { Hud, rupees, type ServiceItem } from '../ui/hud';
 import { TouchControls } from '../ui/touch';
 import { Menus, type RunSummary } from '../ui/menus';
 import { FpsMeter } from '../ui/fps';
@@ -64,7 +64,8 @@ import {
 import { AttractDirector } from './attract';
 import { Look } from '../scenery/look';
 import { ServiceMarkers } from '../scenery/serviceMarkers';
-import { pumpStopSet, serviceStops } from './services';
+import { foodLabel, pumpStopSet, SERVICE_SPOTS, serviceStops } from './services';
+import { PumpCrew } from './pumpCrew';
 
 const AUTOSTART = 'pahadi-bus.autostart';
 
@@ -94,6 +95,7 @@ interface RunStats {
   emptyT: number; // seconds stood still with a dry tank
   fuelWarned: boolean;
   pumpToast: number; // stop index we last announced a pump at
+  job: { fuel: boolean; fix: boolean; fuelPaid: number; fixPaid: number }; // work under way at a petrol pump, and its bill so far
 }
 
 export class Game {
@@ -146,6 +148,7 @@ export class Game {
   private look: OrbitControls | null = null; // V: free look-around camera (orbit / pan / zoom)
   private daily: string | null = null; // YYYY-MM-DD when this page is the daily challenge
   private pumps = new Set<number>(); // stop indices with a petrol pump
+  private crew: PumpCrew; // attendant and mechanic at the pumps
   private markers: ServiceMarkers; // yellow pins over chai / khaja / petrol / mechanic
   weather = new Weather();
   private rainFx: RainFx;
@@ -211,10 +214,13 @@ export class Game {
     this.scene.add(this.bus.model.root);
     this.stops = new StopManager(this.path, this.scene);
     this.markers = new ServiceMarkers(this.path, this.scene);
+    this.crew = new PumpCrew(this.path, this.scene);
     this.hazards = new Hazards(this.path);
     this.traffic = new Traffic(this.path, this.scene);
     this.autopilot = new Autopilot(this.path, this.stops, this.traffic);
-    this.autopilot.holdAtStop = () => this.atPump && this.bus.fuel < 0.97;
+    this.autopilot.holdAtStop = () => this.run.job.fuel || this.run.job.fix;
+    // pull up at the pump instead of the stop box when the bus needs it (passengers come over there)
+    this.autopilot.parkAt = (k) => this.path.stops[k].s + (this.pumps.has(k) && (this.bus.fuel < 0.7 || this.needsFix) ? SERVICE_SPOTS.pump : 0);
     this.dust = new DustFx(this.scene);
     this.crashFx = new CrashFx(this.scene);
     this.rainFx = new RainFx(this.scene);
@@ -245,6 +251,7 @@ export class Game {
     this.hud.onAutopilot = () => this.input.fire('autopilot');
     this.hud.onOverload = () => this.input.fire('overload');
     this.hud.onIgnition = () => this.input.fire('ignition');
+    this.hud.onService = (id) => this.input.fire(id);
     this.radio = new Radio(this.audio);
     this.conductor.onShow = (who, ne, roman) => this.hud.say(who, ne, roman);
     this.conductor.onHide = () => this.hud.hideSay();
@@ -483,6 +490,7 @@ export class Game {
       emptyT: 0,
       fuelWarned: false,
       pumpToast: -1,
+      job: { fuel: false, fix: false, fuelPaid: 0, fixPaid: 0 },
     };
     this.calledApproach = -1;
   }
@@ -527,6 +535,8 @@ export class Game {
     this.radio.off();
     this.hud.setRadio(null);
     this.hud.setBreak(null);
+    this.hud.setServices([]);
+    this.crew.clear();
     this.weather.set('clear', true);
     this.audio.setRain(0);
     this.updateSky(0, true);
@@ -773,6 +783,7 @@ export class Game {
     this.progress.wallet = Math.max(0, this.progress.wallet + earnings);
     this.progress.busWear[this.bus.typeId] = Math.max(0, Math.round(this.bus.health));
     this.hud.setBreak(null);
+    this.hud.setServices([]);
     this.conductor.say('final', { dest: this.destStop }, { prio: 5, cooldown: 60 });
     this.audio.slap(2);
     this.progress.totalMoney += Math.max(0, earnings);
@@ -991,6 +1002,8 @@ export class Game {
       }
       if (a === 'radio') this.toggleRadio();
       if (a === 'skipBreak') this.stops.skipBreak();
+      if (a === 'tea') this.callTea();
+      if (a === 'refuel' || a === 'repair') this.pumpAction(a);
       if (a === 'ignition') {
         const r = bus.ignition();
         if (r === 'noFuel') this.hud.toast('⛽ The tank is dry: the engine will not start', 'bad', 2200);
@@ -1203,18 +1216,6 @@ export class Game {
         if (e.stop.break) this.skippedMeal(e.stop.name);
         this.announceLeg(e.index);
       } else if (e.type === 'arrive') {
-        const needFuel = bus.fuel < 0.95;
-        const needFix = bus.health < CONFIG.mechanics.mechanicCap - 1;
-        if (this.pumps.has(this.stops.next) && run.pumpToast !== this.stops.next && (needFuel || needFix)) {
-          run.pumpToast = this.stops.next;
-          const cap = CONFIG.mechanics.mechanicCap;
-          const msg = needFuel && needFix
-            ? `⛽🔧 Pump and mechanic here: wait in the stop box to fill up and patch the bus (to ${cap}%)`
-            : needFix
-              ? `🔧 Mechanic here: wait in the stop box to patch the bus up (to ${cap}%)`
-              : '⛽ Petrol pump here: wait in the stop box to fill up';
-          this.hud.toast(msg, 'info', 4000);
-        }
         if (!e.stop.break && e.stop.kind !== 'end') this.conductor.say('arrive', { place: e.stop }, { prio: 3 });
       } else if (e.type === 'boarded') {
         const pax: PaxType = e.pax ?? 'regular';
@@ -1231,7 +1232,7 @@ export class Game {
         this.hud.toast(`🙋 Picked up ${e.count} from the roadside. Close the doors and go`, 'good', 2400);
       } else if (e.type === 'breakStart') {
         const info = BREAK_INFO[e.kind];
-        run.lastBreakIdx = this.stops.next;
+        run.lastBreakIdx = e.index;
         this.conductor.say(e.kind === 'tea' ? 'breakTea' : e.kind === 'khana' ? 'breakKhana' : 'breakSnack', { place: e.stop }, { prio: 4 });
         this.hud.toast(`${info.icon} ${info.ne} · ${info.en} at ${e.stop.name}`, 'info', 3500);
       } else if (e.type === 'breakEnd') {
@@ -1305,8 +1306,13 @@ export class Game {
       if (st.kind === 'end') this.conductor.say('final', { dest: st }, { prio: 3, cooldown: 60 });
       else this.conductor.say('approach', { place: st }, { prio: 3 });
     }
+    if (st && this.pumps.has(this.stops.next) && run.pumpToast !== this.stops.next && st.s - bus.s < 260 && st.s - bus.s > 0 && (bus.fuel < 0.8 || this.needsFix)) {
+      run.pumpToast = this.stops.next;
+      this.hud.toast(`${this.needsFix ? '⛽🔧 Petrol pump and mechanic' : '⛽ Petrol pump'} just past the ${st.name} stop: park in the PETROL box`, 'info', 4000);
+    }
     this.radio.update(dt, this.rig.mode === 'cabin', this.conductor.busy);
     this.updateBreakHud();
+    this.updateServiceHud();
 
     // HUD
     this.hud.update(dt, {
@@ -1337,7 +1343,7 @@ export class Game {
       engine: bus.engineOn ? 'on' : bus.crankT > 0 ? 'cranking' : 'off',
     });
     if (this.autopilot.on) this.hud.setAutopilot(this.autopilot.status);
-    const pr = this.mechPrompt() ?? this.stops.promptText(bus, this.mobile);
+    const pr = this.mechPrompt() ?? this.stops.promptText(bus, this.mobile) ?? this.servicePrompt();
     if (!this.mobile) this.hud.setContextKeys(this.contextKeys(pr?.text ?? ''));
     // on phones the break panel already says it; only keep warnings
     if (pr && this.mobile && pr.ok && this.stops.breakInfo) this.hud.prompt(null);
@@ -1506,11 +1512,11 @@ export class Game {
 
   private updateBreakHud() {
     const bi = this.stops.breakInfo;
-    const st = this.stops.current;
-    if (!bi || !st) {
+    if (!bi) {
       this.hud.setBreak(null);
       return;
     }
+    const st = bi.stop;
     const info = BREAK_INFO[bi.kind];
     const minsLeft = Math.ceil((info.minutes * bi.secsLeft) / CONFIG.breaks.restSec);
     const status =
@@ -1663,7 +1669,7 @@ export class Game {
         bus.health -= 1.5 * dt;
       }
       if (stopped) {
-        run.tyreT += dt;
+        run.tyreT += dt * (this.atPump ? 3 : 1); // the pump's tyre shop has a jack and a spare ready
         if (run.tyreT >= M.tyreChangeSec) {
           bus.flat = 0;
           run.tyreT = 0;
@@ -1681,19 +1687,42 @@ export class Game {
       this.hud.toast('⛽ Fuel low: fill up at the next ⛽ stop', 'bad', 3000);
     }
     if (bus.fuel > 0.3) run.fuelWarned = false;
-    if (stopped && this.atPump && bus.fuel < 0.999) {
-      if (bus.fuel < 0.9) this.conductor.say('refuel', {}, { cooldown: 90 });
+    // work at a petrol pump: called by the driver, done once the attendant / mechanic is at the bus, paid from the fares
+    const job = run.job;
+    if (this.autopilot.on && stopped && this.atPump) {
+      if (!job.fuel && bus.fuel < 0.95) this.pumpAction('refuel');
+      if (!job.fix && this.needsFix) this.pumpAction('repair');
+    }
+    if ((job.fuel || job.fix) && (!stopped || !this.atPump)) {
+      const paid = Math.round((job.fuel ? job.fuelPaid : 0) + (job.fix ? job.fixPaid : 0));
+      this.hud.toast(`You pulled away before they finished. Paid ${rupees(paid)}`, 'bad', 2800);
+      job.fuel = job.fix = false;
+    }
+    this.crew.update(dt, bus, this.pumps, job.fuel, job.fix);
+    if (job.fuel && this.crew.fuelling) {
       const add = Math.min(1 - bus.fuel, M.refuelPerSec * dt);
       bus.fuel += add;
       run.fuelCost += add * M.fuelPrice;
       run.extraMin += add * 15; // ~15 clock minutes for a full tank
+      job.fuelPaid += add * M.fuelPrice;
+      if (bus.fuel >= 0.999) {
+        job.fuel = false;
+        this.audio.chime();
+        this.hud.toast(`⛽ Tank full. Paid ${rupees(Math.round(job.fuelPaid))}`, 'good', 2800);
+      }
     }
-    // roadside mechanic at the pump stops: patches the bus up to a cap, paid from the fares
-    if (stopped && this.atPump && !bus.flat && bus.health > 0 && bus.health < M.mechanicCap) {
+    // the mechanic patches the bus up to a cap: the rest is for the garage
+    if (job.fix && this.crew.repairing && !bus.flat) {
       const pts = Math.min(M.mechanicCap - bus.health, M.mechanicPerSec * dt);
       bus.health += pts;
       run.repairCost += pts * M.mechanicPrice;
       run.extraMin += pts * M.mechanicMinPerPoint;
+      job.fixPaid += pts * M.mechanicPrice;
+      if (bus.health >= M.mechanicCap - 0.01) {
+        job.fix = false;
+        this.audio.slap(2);
+        this.hud.toast(`🔧 Patched up to ${M.mechanicCap}%. Paid ${rupees(Math.round(job.fixPaid))}`, 'good', 2800);
+      }
     }
     if (bus.fuel <= 0 && stopped) {
       run.emptyT += dt;
@@ -1707,10 +1736,109 @@ export class Game {
     } else run.emptyT = 0;
   }
 
-  /** Bus is beside a petrol pump (a pump stop's box, served or not). */
+  /** Bus is in the PETROL box beside a pump (just past a pump stop, served or not). */
   private get atPump(): boolean {
-    for (const k of this.pumps) if (Math.abs(this.path.stops[k].s - this.bus.s) < CONFIG.gameplay.stopZoneLength) return true;
+    if (this.bus.d >= 0.3) return false;
+    for (const k of this.pumps) if (Math.abs(this.path.stops[k].s + SERVICE_SPOTS.pump - this.bus.s) < SERVICE_SPOTS.bayHalf) return true;
     return false;
+  }
+
+  /** Damaged enough that a roadside mechanic can help. */
+  private get needsFix(): boolean {
+    return this.bus.health > 0 && this.bus.health < CONFIG.mechanics.mechanicCap - 1;
+  }
+
+  /** T: chiya (or khana) break at the shops beside the bus. */
+  private callTea() {
+    const bus = this.bus;
+    if (this.stops.breakInfo) return;
+    if (Math.abs(bus.speed) > 0.5) return this.hud.toast('Stop the bus first!', 'bad');
+    const here = this.stops.shopsAt(bus);
+    if (!this.stops.callTea(bus)) {
+      this.hud.toast(here >= 0 ? '☕ Everyone has already had their break here' : '☕ No chiya pasal here: pull up on the left beside a ☕ pin', 'info');
+      return;
+    }
+    if (!bus.doorsOpen) {
+      bus.doorsOpen = true;
+      this.audio.door(true);
+    }
+  }
+
+  /** Y / U: call the pump attendant or the mechanic (again = stop there and pay for what was done). */
+  private pumpAction(a: 'refuel' | 'repair') {
+    const bus = this.bus;
+    const job = this.run.job;
+    const fuel = a === 'refuel';
+    if (fuel ? job.fuel : job.fix) {
+      if (fuel) job.fuel = false;
+      else job.fix = false;
+      this.hud.toast(`${fuel ? '⛽ That is enough' : '🔧 That will do'}. Paid ${rupees(Math.round(fuel ? job.fuelPaid : job.fixPaid))}`, 'info');
+      return;
+    }
+    if (!this.atPump) return this.hud.toast(fuel ? '⛽ Park in the PETROL box at a pump to fill up' : '🔧 The mechanic works at the petrol pumps: park in the PETROL box', 'info');
+    if (Math.abs(bus.speed) > 0.5) return this.hud.toast('Stop the bus first!', 'bad');
+    if (fuel) {
+      if (bus.fuel >= 0.995) return this.hud.toast('⛽ The tank is already full', 'info');
+      this.conductor.say('refuel', {}, { cooldown: 30 });
+      job.fuelPaid = 0;
+      job.fuel = true;
+    } else {
+      if (!this.needsFix) return this.hud.toast('🔧 Nothing a roadside mechanic can improve: the garage does full repairs', 'info', 3000);
+      job.fixPaid = 0;
+      job.fix = true;
+    }
+  }
+
+  /** Buttons for what the driver can do where the bus is parked. */
+  private updateServiceHud() {
+    const bus = this.bus;
+    const items: ServiceItem[] = [];
+    if (Math.abs(bus.speed) < 0.5 && bus.state === 'driving') {
+      const M = CONFIG.mechanics;
+      const job = this.run.job;
+      const tea = this.stops.teaAt(bus);
+      if (tea >= 0) {
+        const kind = this.path.stops[tea].break;
+        const info = BREAK_INFO[kind ?? 'tea'];
+        items.push({ id: 'tea', key: 'T', icon: info.icon, title: info.en, sub: `${foodLabel(kind ?? 'tea-shop').ne} · ${info.minutes} min` });
+      }
+      if (this.atPump) {
+        const full = bus.fuel >= 0.995;
+        items.push({
+          id: 'refuel',
+          key: 'Y',
+          icon: '⛽',
+          title: job.fuel ? (this.crew.fuelling ? `Filling ${Math.round(bus.fuel * 100)}%` : 'Attendant coming…') : full ? 'Tank full' : 'Fill the tank',
+          sub: job.fuel ? `${rupees(Math.round(job.fuelPaid))} · press to stop` : full ? 'पेट्रोल पम्प' : `about ${rupees(Math.round((1 - bus.fuel) * M.fuelPrice))}`,
+          frac: job.fuel ? bus.fuel : undefined,
+          off: full && !job.fuel,
+        });
+        items.push({
+          id: 'repair',
+          key: 'U',
+          icon: '🔧',
+          title: job.fix ? (this.crew.repairing ? `Fixing ${Math.round(bus.health)}%` : 'Mechanic coming…') : this.needsFix ? 'Repair the bus' : 'Bus is fine',
+          sub: job.fix ? `${rupees(Math.round(job.fixPaid))} · press to stop` : this.needsFix ? `to ${M.mechanicCap}% · about ${rupees(Math.round((M.mechanicCap - bus.health) * M.mechanicPrice))}` : 'मर्मत',
+          frac: job.fix ? bus.health / M.mechanicCap : undefined,
+          off: !this.needsFix && !job.fix,
+        });
+      }
+    }
+    this.hud.setServices(items);
+  }
+
+  /** Rolling up to a pump or chiya pasal with nothing more pressing to say. */
+  private servicePrompt(): { text: string; ok: boolean } | null {
+    const bus = this.bus;
+    if (this.autopilot.on || Math.abs(bus.speed) < 0.5) return null;
+    if (bus.fuel < 0.8 || this.needsFix) {
+      for (const k of this.pumps) {
+        const ahead = this.path.stops[k].s + SERVICE_SPOTS.pump - bus.s;
+        if (ahead > -SERVICE_SPOTS.bayHalf && ahead < 70) return { text: `${this.needsFix ? '⛽🔧' : '⛽'} Petrol pump on the left: stop in the PETROL box`, ok: true };
+      }
+    }
+    if (this.run.hunger > 35 && this.stops.teaAt(bus) >= 0) return { text: '☕ Chiya pasal: stop here to give everyone a break', ok: true };
+    return null;
   }
 
   /** HUD prompt for mechanical jobs in progress (beats the stop prompt). */
@@ -1757,15 +1885,6 @@ export class Game {
       return { text: '💥 Flat tyre! Stop so the conductor can change it', ok: false };
     }
     if (bus.fuel <= 0) return { text: Math.abs(bus.speed) < 0.5 ? '⛽ Waiting for a jerrycan…' : '⛽ Out of fuel: coast to a stop', ok: false };
-    if (Math.abs(bus.speed) < 0.5 && this.atPump) {
-      const fixing = bus.health > 0 && bus.health < M.mechanicCap;
-      const filling = bus.fuel < 0.999;
-      const fix = `🔧 Mechanic patching the bus… ${Math.round(bus.health)}% / ${M.mechanicCap}%`;
-      const fill = `⛽ Filling up… ${Math.round(bus.fuel * 100)}%`;
-      if (fixing && filling) return { text: `${fill} · ${fix}`, ok: true };
-      if (fixing) return { text: fix, ok: true };
-      if (filling) return { text: fill, ok: true };
-    }
     if (bus.crankT > 0) return { text: '🔑 Cranking…', ok: true };
     if (!bus.engineOn) return { text: `🔑 Engine off: ${this.mobile ? 'tap 🔑' : 'press K'} to start`, ok: false };
     if (bus.overheated) return { text: `🌡 Engine overheated: power cut. Ease off the gas${bus.autoGear ? '' : ' and use 1st'} to let it cool`, ok: false };

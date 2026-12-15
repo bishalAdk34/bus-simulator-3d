@@ -2,9 +2,24 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "game",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "port": 5173
+    },
+    {
       "name": "lakeside",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite", "--config", "lakeside/vite.config.mjs"],
+      "runtimeArgs": [
+        "vite",
+        "--config",
+        "lakeside/vite.config.mjs"
+      ],
       "port": 5310
     }
   ]

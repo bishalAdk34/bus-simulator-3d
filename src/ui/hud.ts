@@ -29,6 +29,17 @@ export interface HudData {
   paxMix: string; // tooltip: who's aboard
 }
 
+/** A button for something the driver can do where the bus is parked. */
+export interface ServiceItem {
+  id: 'tea' | 'refuel' | 'repair';
+  key: string;
+  icon: string;
+  title: string;
+  sub: string;
+  frac?: number; // progress 0..1 while the job runs
+  off?: boolean; // nothing to do
+}
+
 export interface BreakHud {
   icon: string;
   title: string; // "चिया विश्राम · Tea break"
@@ -86,7 +97,7 @@ export class Hud {
         <div class="stat clickable" id="h-paxrow" title="Passengers. Click (or O) to let the conductor pack in standing riders"><span class="ico">👥</span><span id="h-pax">0</span><small id="h-cap">/40</small><small id="h-over"></small></div>
         <div class="stat" title="Time of day on the road"><span class="ico">🕖</span><span id="h-clock">7:00 AM</span></div>
         <div class="stat" title="Hunger: stop at a hotel for tea / khana"><span class="ico">🍛</span><div class="bar"><i id="h-hunger"></i></div></div>
-        <div class="stat" title="Fuel: fill up at a ⛽ stop"><span class="ico">⛽</span><div class="bar"><i id="h-fuel"></i></div></div>
+        <div class="stat" title="Fuel: park in the PETROL box at a ⛽ pump and fill up"><span class="ico">⛽</span><div class="bar"><i id="h-fuel"></i></div></div>
         <div class="stat" id="h-brakes-row" title="Brake temperature: use low gears downhill so they don't fade"><span class="ico">🛑</span><div class="bar"><i id="h-brakes"></i></div></div>
         <div class="stat" title="Engine temperature: don't lug a high gear uphill"><span class="ico">🌡</span><div class="bar"><i id="h-engine"></i></div></div>
       </div>
@@ -154,6 +165,11 @@ export class Hud {
             <p><kbd>O</kbd> Pack riders (standing)</p>
             <p><kbd>F</kbd> Call back from break</p>
           </div>
+          <div class="c-col"><h4>Parked at shops</h4>
+            <p><kbd>T</kbd> Chiya / khana break</p>
+            <p><kbd>Y</kbd> Fill the tank</p>
+            <p><kbd>U</kbd> Mechanic</p>
+          </div>
           <div class="c-col"><h4>View &amp; game</h4>
             <p><kbd>C</kbd> Camera</p>
             <p><kbd>V</kbd> Look around</p>
@@ -174,11 +190,12 @@ export class Hud {
         <div class="br-foot"><span id="br-status"></span><button class="btn br-skip" id="br-skip">⏩ Call them back (F)</button></div>
       </div>
       <div id="toasts"></div>
+      <div id="services" class="hidden"></div>
       <div id="prompt" class="hidden"></div>
     `;
     document.body.appendChild(r);
     this.root = r;
-    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over', 'h-healthrow', 'h-hpct', 'h-hstate', 'h-hhit', 'h-key', 'h-key-txt', 'ctx-keys', 'h-help', 'controls', 'h-svc']) {
+    for (const id of ['h-money', 'h-pax', 'h-cap', 'h-health', 'h-stop', 'h-dist', 'h-busmark', 'h-face', 'h-comfort', 'toasts', 'prompt', 'route', 'h-arc', 'h-rpm', 'h-gear', 'h-gmode', 'gearbox', 'h-clock', 'h-hunger', 'h-radio', 'radio-chip', 'h-ai', 'ai-chip', 'say', 'say-who', 'say-ne', 'say-roman', 'break', 'br-icon', 'br-title', 'br-place', 'br-bar', 'br-status', 'br-skip', 'h-fuel', 'h-brakes', 'h-engine', 'h-brakes-row', 'h-paxrow', 'h-over', 'h-healthrow', 'h-hpct', 'h-hstate', 'h-hhit', 'h-key', 'h-key-txt', 'ctx-keys', 'h-help', 'controls', 'h-svc', 'services']) {
       this.el[id] = r.querySelector('#' + id) as HTMLElement;
     }
     this.needle = r.querySelector('#h-needle') as SVGLineElement;
@@ -201,6 +218,9 @@ export class Hud {
       this.onIgnition?.();
     });
   }
+
+  onService: ((id: ServiceItem['id']) => void) | null = null;
+  private svcShape = '';
 
   /** Full controls sheet (? key / Controls button). */
   toggleControls(show?: boolean) {
@@ -268,6 +288,41 @@ export class Hud {
 
   hideSay() {
     this.el['say'].classList.add('hidden');
+  }
+
+  /** Service buttons for the place the bus is parked at (empty hides them). */
+  setServices(items: ServiceItem[]) {
+    const box = this.el['services'];
+    const shape = items.map((x) => x.id).join();
+    if (shape !== this.svcShape) {
+      this.svcShape = shape;
+      box.classList.toggle('hidden', !items.length);
+      box.innerHTML = '';
+      for (const x of items) {
+        const b = document.createElement('button');
+        b.className = 'svc-btn hud-panel';
+        b.innerHTML = '<i class="svc-fill"></i><span class="svc-ico"></span><span class="svc-txt"><b></b><small></small></span><kbd></kbd>';
+        b.querySelector('kbd')!.textContent = x.key;
+        b.addEventListener('click', () => {
+          b.blur(); // keep keyboard focus off the button (Space = handbrake)
+          this.onService?.(x.id);
+        });
+        box.appendChild(b);
+      }
+    }
+    items.forEach((x, k) => {
+      const b = box.children[k] as HTMLElement;
+      const set = (q: string, t: string) => {
+        const e = b.querySelector(q)!;
+        if (e.textContent !== t) e.textContent = t;
+      };
+      set('.svc-ico', x.icon);
+      set('b', x.title);
+      set('small', x.sub);
+      b.classList.toggle('busy', x.frac !== undefined);
+      b.classList.toggle('off', !!x.off);
+      (b.querySelector('.svc-fill') as HTMLElement).style.width = `${Math.round((x.frac ?? 0) * 100)}%`;
+    });
   }
 
   /** Tea / khana break panel (null hides it). */

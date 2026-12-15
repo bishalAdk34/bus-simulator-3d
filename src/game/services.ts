@@ -18,6 +18,8 @@ export const SERVICE_SPOTS = {
   hotelRow: 32, // hill side, centre of the two eateries at +27 and +37
   pump: 24, // valley side: centre of the pump forecourt (clear of the stop sign at +9 and a bridge at +40)
   pumpHalf: 11, // half the length the pump + mechanic shed take up along the road
+  bayHalf: 9, // the bus counts as parked at the pump this close to its centre (the PETROL box)
+  reach: 36, // from the stop box to here the bus is beside the stop's shops
 };
 
 const cache = new WeakMap<StopInfo[], StopServices[]>();

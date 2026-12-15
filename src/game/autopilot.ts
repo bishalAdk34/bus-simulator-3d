@@ -31,6 +31,8 @@ const wrap = (a: number) => {
 export class Autopilot {
   /** Game asks the bot to wait at the stop (e.g. filling up at a petrol pump). */
   holdAtStop: () => boolean = () => false;
+  /** Where to park for a stop (arc length): its box, or the petrol pump just past it. */
+  parkAt: (index: number) => number = (k) => this.path.stops[k].s;
   private honkedAt = new WeakSet<object>();
   on = false;
   /** title-screen drive: ignore bus stops and keep rolling (no stop / door logic) */
@@ -100,8 +102,8 @@ export class Autopilot {
     const cur = this.cruise ? null : st.current;
     if (this.cruise) {
       /* title-screen drive: no stops */
-    } else if (this.phase === 'drive' && bus.doorsOpen && !st.inZone(bus)) this.actions.push('doors'); // never drive with doors open
-    if (this.phase === 'drive' && cur && st.inZone(bus) && Math.abs(v) < 0.3 && !bus.doorsOpen) {
+    } else if (this.phase === 'drive' && bus.doorsOpen && !st.canServe(bus)) this.actions.push('doors'); // never drive with doors open
+    if (this.phase === 'drive' && cur && st.canServe(bus) && Math.abs(v) < 0.3 && !bus.doorsOpen) {
       this.phase = 'atStop';
       this.stopIdx = st.next;
       this.hurried = false;
@@ -157,7 +159,7 @@ export class Autopilot {
       /* title-screen drive: roll past the stops */
     } else if (this.phase !== 'drive') vT = 0;
     else if (cur) {
-      const dist = cur.s - bus.s;
+      const dist = this.parkAt(st.next) - bus.s;
       if (dist > -6) {
         const creep = dist > 1.5 ? 1.3 : 0;
         vT = Math.min(vT, Math.max(creep, Math.sqrt(2 * BRAKE_PLAN * Math.max(0, dist - 1))));

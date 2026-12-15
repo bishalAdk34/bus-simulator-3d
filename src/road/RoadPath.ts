@@ -739,7 +739,7 @@ export class RoadPath {
     }
     // set pieces that squeeze the road
     for (const sp of this.setPieces) {
-      const sq = sp.kind === 'roadworks' ? Math.min(C.narrowWidth, 4.7) : sp.kind === 'landslide' ? Math.min(C.narrowWidth, 4.9) : sp.kind === 'overhang' ? C.narrowWidth : 0;
+      const sq = sp.kind === 'roadworks' ? Math.min(C.narrowWidth, 4.7 * C.widthScale) : sp.kind === 'landslide' ? Math.min(C.narrowWidth, 4.9 * C.widthScale) : sp.kind === 'overhang' ? C.narrowWidth : 0;
       if (sq) for (let i = this.idx(sp.s0); i <= this.idx(sp.s1); i++) w[i] = sq;
     }
     this.width.set(movingAverage(w, 15));
